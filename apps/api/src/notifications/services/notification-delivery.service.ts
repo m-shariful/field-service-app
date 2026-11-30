@@ -11,6 +11,8 @@ const PROCESSING_LEASE_DURATION_MS = 45_000;
 const TERMINAL_STATUSES: NotificationDeliveryStatus[] = [
   "accepted",
   "delivered",
+  "receipt_confirmed",
+  "partially_failed",
   "failed",
   "skipped",
 ];

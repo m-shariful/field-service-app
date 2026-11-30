@@ -4,6 +4,7 @@ export const QUEUE_NAMES = {
 
 export const NOTIFICATION_JOB_NAMES = {
   DELIVER: "notification.deliver",
+  RECEIPT_CHECK: "notification.receipt-check",
 } as const;
 
 export const NOTIFICATION_QUEUE_DEFAULT_OPTIONS = {

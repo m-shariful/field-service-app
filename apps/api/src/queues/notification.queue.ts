@@ -9,6 +9,7 @@ import { getRedisConnectionOptions } from "../config/redis";
 
 export interface NotificationJobData {
   notificationId: string;
+  checkAttempt?: number;
 }
 
 export type NotificationJobName =

@@ -10,16 +10,19 @@ export type NotificationDeliveryStatus =
   | "queued"
   | "processing"
   | "accepted"
-  | "delivered"
+  | "receipt_confirmed"
+  | "partially_failed"
+  | "delivered" // Legacy status; retain for existing records.
   | "failed"
   | "skipped";
 
 export interface NotificationProviderTicket {
   ticketId: string;
   deviceToken: string;
-  status: "pending" | "error";
+  status: "pending" | "ok" | "error";
   errorCode?: string | null;
   errorMessage?: string | null;
+  receiptCheckedAt?: Date | null;
 }
 
 export interface Notification {
@@ -127,6 +130,8 @@ const notificationSchema = new Schema<Notification>(
         "delivered",
         "failed",
         "skipped",
+        "receipt_confirmed",
+        "partially_failed",
       ],
       default: "pending",
       required: true,
@@ -185,8 +190,12 @@ const notificationSchema = new Schema<Notification>(
           },
           status: {
             type: String,
-            enum: ["pending", "error"],
+            enum: ["pending", "ok", "error"],
             required: true,
+          },
+          receiptCheckedAt: {
+            type: Date,
+            default: null,
           },
           errorCode: {
             type: String,
