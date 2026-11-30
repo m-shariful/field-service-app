@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
 import { deliverExpoPushNotification } from "./notifications/services/expo-push.service";
 import { createNotificationQueue } from "./queues/notification.queue";
+import { createNotificationQueueEvents } from "./queues/notification.queue-events";
 import { NOTIFICATION_JOB_NAMES } from "./queues/queue.constants";
 import { createNotificationProcessor } from "./workers/notification.processor";
 import { createNotificationWorker } from "./workers/notification.worker";
@@ -13,6 +14,10 @@ async function main(): Promise<void> {
   await connectToDatabase();
 
   const queue = createNotificationQueue();
+
+  const queueEvents = createNotificationQueueEvents();
+
+  await queueEvents.waitUntilReady();
 
   await queue.waitUntilReady();
 
@@ -56,6 +61,7 @@ async function main(): Promise<void> {
       console.log("[Notification Worker] Shutting down...");
 
       await worker.close();
+      await queueEvents.close();
       await queue.close();
       await mongoose.disconnect();
 

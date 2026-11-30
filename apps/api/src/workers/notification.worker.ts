@@ -1,4 +1,5 @@
 import { Worker, type Processor } from "bullmq";
+
 import { getRedisConnectionOptions } from "../config/redis";
 import type { NotificationJobData } from "../queues/notification.queue";
 import { QUEUE_NAMES } from "../queues/queue.constants";
@@ -16,23 +17,53 @@ export function createNotificationWorker(
         max: 10,
         duration: 1_000,
       },
-      lockDuration: 60_000, // 60 seconds
+      lockDuration: 60_000,
     },
   );
 
   worker.on("completed", (job) => {
-    console.log(`[Notification Worker] Completed job: ${job.id}`);
+    console.info(
+      JSON.stringify({
+        level: "info",
+        event: "notification.job.completed",
+        jobId: job.id,
+        jobName: job.name,
+        notificationId: job.data.notificationId,
+        attemptsMade: job.attemptsMade,
+        occurredAt: new Date().toISOString(),
+      }),
+    );
   });
 
   worker.on("failed", (job, error) => {
+    const maxAttempts = job?.opts.attempts ?? 1;
+    const attemptsMade = job?.attemptsMade ?? 0;
+
     console.error(
-      `[Notification Worker] Job ${job?.id ?? "unknown"} failed:`,
-      error.message,
+      JSON.stringify({
+        level: "error",
+        event: "notification.job.failed",
+        jobId: job?.id,
+        jobName: job?.name,
+        notificationId: job?.data.notificationId,
+        attemptsMade,
+        maxAttempts,
+        willRetry: attemptsMade < maxAttempts,
+        message: error.message,
+        occurredAt: new Date().toISOString(),
+      }),
     );
   });
 
   worker.on("error", (error) => {
-    console.error("[Notification Worker] Error:", error.message);
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "notification.worker.error",
+        message: error.message,
+        occurredAt: new Date().toISOString(),
+      }),
+    );
   });
 
   return worker;
