@@ -27,6 +27,7 @@ async function createTestUser(): Promise<TestUser> {
     id: user.id,
     name: user.name,
     email: user.email,
+    role: user.role === "admin" ? "admin" : "user", // default to "user" if role is undefined
   });
 
   return {

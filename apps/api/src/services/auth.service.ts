@@ -5,6 +5,7 @@ import { OAuth2Client } from "google-auth-library";
 import jwt from "jsonwebtoken";
 import { AuthIdentityModel } from "../models/auth-identity";
 import { RefreshSessionModel } from "../models/refresh-session";
+import type { UserRole } from "../models/user";
 import { UserModel } from "../models/user";
 import type { AuthUser } from "../types/auth";
 import { authDebug } from "../utils/auth-debug";
@@ -58,11 +59,13 @@ function toAuthUser(user: {
   id: string;
   name: string;
   email: string;
+  role: UserRole;
 }): AuthUser {
   return {
     id: user.id,
     name: user.name,
     email: user.email,
+    role: user.role ?? "user", // default to "user" if role is undefined
   };
 }
 

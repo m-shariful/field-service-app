@@ -16,7 +16,8 @@
     "seed:notifications": "tsx src/scripts/seed-notifications.ts",
     "notification:worker": "tsx src/notification-worker.ts",
     "notification:worker:dev": "tsx watch src/notification-worker.ts",
-    "notification:push-test": "tsx src/scripts/create-push-test-notification.ts"
+    "notification:push-test": "tsx src/scripts/create-push-test-notification.ts",
+    "grant:admin": "tsx src/scripts/grant-admin-role.ts"
   },
   "keywords": [],
   "author": "",

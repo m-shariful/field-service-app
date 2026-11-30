@@ -1,9 +1,12 @@
 import { Schema, model } from "mongoose";
 
+export type UserRole = "user" | "admin";
+
 export interface User {
   id: string;
   name: string;
   email: string;
+  role: UserRole;
   passwordHash?: string; // optional to support OAuth
 }
 
@@ -28,6 +31,13 @@ const userSchema = new Schema<User>(
       unique: true,
       lowercase: true,
       trim: true,
+    },
+
+    role: {
+      type: String,
+      enum: ["user", "admin"],
+      required: true,
+      default: "user",
     },
 
     passwordHash: {

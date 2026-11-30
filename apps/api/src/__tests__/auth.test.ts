@@ -145,6 +145,7 @@ describe("GET /api/auth/me", () => {
         id: expect.any(String),
         name: "Authenticated User",
         email: "auth@example.com",
+        role: "user",
       },
     });
   });
