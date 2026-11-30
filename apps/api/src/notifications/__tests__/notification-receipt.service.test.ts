@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reconcileNotificationReceipts } from "../services/notification-receipt.service";
 
 const mocks = vi.hoisted(() => ({
-  findById: vi.fn(),
+  findOne: vi.fn(),
   updateOne: vi.fn(),
   getExpoPushReceipts: vi.fn(),
   deactivateDeviceToken: vi.fn(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../models/notification", () => ({
   NotificationModel: {
-    findById: mocks.findById,
+    findOne: mocks.findOne,
     updateOne: mocks.updateOne,
   },
 }));
@@ -37,13 +37,24 @@ function createNotification(
   }>,
 ) {
   return {
-    _id: notificationId,
+    id: notificationId,
     userId: {
       toString: () => "user-1",
     },
     deliveryStatus: "accepted",
     providerTickets,
   };
+}
+
+function mockFindOneResults(
+  notifications: ReturnType<typeof createNotification>[],
+) {
+  const results = [...notifications];
+
+  mocks.findOne.mockImplementation(() => ({
+    select: vi.fn().mockReturnThis(),
+    exec: vi.fn().mockImplementation(async () => results.shift() ?? null),
+  }));
 }
 
 describe("reconcileNotificationReceipts", () => {
@@ -73,9 +84,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(updated);
+    mockFindOneResults([initial, updated]);
 
     mocks.getExpoPushReceipts.mockResolvedValue({
       "ticket-1": {
@@ -116,9 +125,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById
-      .mockResolvedValueOnce(notification)
-      .mockResolvedValueOnce(notification);
+    mockFindOneResults([notification, notification]);
 
     mocks.getExpoPushReceipts.mockResolvedValue({});
 
@@ -162,9 +169,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(updated);
+    mockFindOneResults([initial, updated]);
 
     mocks.getExpoPushReceipts.mockResolvedValue({
       "ticket-1": {
@@ -217,9 +222,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(updated);
+    mockFindOneResults([initial, updated]);
 
     mocks.getExpoPushReceipts.mockResolvedValue({
       "ticket-1": {
@@ -247,7 +250,7 @@ describe("reconcileNotificationReceipts", () => {
 
     expect(mocks.updateOne).toHaveBeenCalledWith(
       {
-        _id: notificationId,
+        id: notificationId,
         deliveryStatus: "accepted",
       },
       {
@@ -267,9 +270,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById
-      .mockResolvedValueOnce(notification)
-      .mockResolvedValueOnce(notification);
+    mockFindOneResults([notification, notification]);
 
     mocks.getExpoPushReceipts.mockResolvedValue({});
 
@@ -294,7 +295,7 @@ describe("reconcileNotificationReceipts", () => {
       },
     ]);
 
-    mocks.findById.mockResolvedValueOnce(notification);
+    mockFindOneResults([notification]);
 
     const result = await reconcileNotificationReceipts(notificationId, {
       checkAttempt: 0,

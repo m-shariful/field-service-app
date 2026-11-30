@@ -71,7 +71,12 @@ export async function reconcileNotificationReceipts(
   notificationId: string,
   options: ReconcileOptions,
 ): Promise<ReceiptReconciliationResult> {
-  const notification = await NotificationModel.findById(notificationId);
+  // const notification = await NotificationModel.findById(notificationId);
+  const notification = await NotificationModel.findOne({
+    id: notificationId,
+  })
+    .select("+deliveryStatus +providerTickets +userId")
+    .exec();
 
   if (!notification) {
     throw new Error(`Notification ${notificationId} was not found.`);
@@ -111,7 +116,7 @@ export async function reconcileNotificationReceipts(
     if (receipt.status === "ok") {
       await NotificationModel.updateOne(
         {
-          _id: notificationId,
+          id: notificationId,
           "providerTickets.ticketId": ticket.ticketId,
           "providerTickets.status": "pending",
         },
@@ -133,7 +138,7 @@ export async function reconcileNotificationReceipts(
 
     await NotificationModel.updateOne(
       {
-        _id: notificationId,
+        id: notificationId,
         "providerTickets.ticketId": ticket.ticketId,
         "providerTickets.status": "pending",
       },
@@ -159,7 +164,12 @@ export async function reconcileNotificationReceipts(
   }
 
   // Reload to derive the final status from persisted ticket states.
-  const updatedNotification = await NotificationModel.findById(notificationId);
+  // const updatedNotification = await NotificationModel.findById(notificationId);
+  const updatedNotification = await NotificationModel.findOne({
+    id: notificationId,
+  })
+    .select("+deliveryStatus +providerTickets")
+    .exec();
 
   if (!updatedNotification) {
     throw new Error(
@@ -179,7 +189,7 @@ export async function reconcileNotificationReceipts(
   if (finalStatus !== "pending") {
     await NotificationModel.updateOne(
       {
-        _id: notificationId,
+        id: notificationId,
         deliveryStatus: "accepted",
       },
       {
