@@ -261,7 +261,7 @@ describe("reconcileNotificationReceipts", () => {
     );
   });
 
-  it("does not schedule another check after the maximum attempts", async () => {
+  it("schedules the final receipt retry when one attempt remains", async () => {
     const notification = createNotification([
       {
         ticketId: "ticket-1",
@@ -271,19 +271,68 @@ describe("reconcileNotificationReceipts", () => {
     ]);
 
     mockFindOneResults([notification, notification]);
-
     mocks.getExpoPushReceipts.mockResolvedValue({});
 
-    const scheduleNextCheck = vi.fn();
+    const scheduleNextCheck = vi.fn().mockResolvedValue(undefined);
 
     const result = await reconcileNotificationReceipts(notificationId, {
-      checkAttempt: 8,
+      checkAttempt: 94,
       scheduleNextCheck,
     });
 
-    expect(result.status).toBe("pending");
-    expect(result.pending).toBe(1);
+    expect(result).toEqual({
+      status: "pending",
+      checked: 0,
+      pending: 1,
+    });
+
+    expect(scheduleNextCheck).toHaveBeenCalledWith(
+      notificationId,
+      95,
+      15 * 60 * 1000,
+    );
+
+    expect(mocks.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("marks receipt_unavailable when the maximum retry attempts are exhausted", async () => {
+    const notification = createNotification([
+      {
+        ticketId: "ticket-1",
+        deviceToken: "device-token-1",
+        status: "pending",
+      },
+    ]);
+
+    mockFindOneResults([notification, notification]);
+    mocks.getExpoPushReceipts.mockResolvedValue({});
+
+    const scheduleNextCheck = vi.fn().mockResolvedValue(undefined);
+
+    const result = await reconcileNotificationReceipts(notificationId, {
+      checkAttempt: 95,
+      scheduleNextCheck,
+    });
+
+    expect(result).toEqual({
+      status: "receipt_unavailable",
+      checked: 0,
+      pending: 1,
+    });
+
     expect(scheduleNextCheck).not.toHaveBeenCalled();
+
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      {
+        id: notificationId,
+        deliveryStatus: "accepted",
+      },
+      {
+        $set: {
+          deliveryStatus: "receipt_unavailable",
+        },
+      },
+    );
   });
 
   it("does not fetch receipts when all tickets have already been processed", async () => {

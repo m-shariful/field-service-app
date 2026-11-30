@@ -14,7 +14,8 @@ export type NotificationDeliveryStatus =
   | "partially_failed"
   | "delivered" // Legacy status; retain for existing records.
   | "failed"
-  | "skipped";
+  | "skipped"
+  | "receipt_unavailable";
 
 export interface NotificationProviderTicket {
   ticketId: string;
@@ -132,6 +133,7 @@ const notificationSchema = new Schema<Notification>(
         "skipped",
         "receipt_confirmed",
         "partially_failed",
+        "receipt_unavailable",
       ],
       default: "pending",
       required: true,

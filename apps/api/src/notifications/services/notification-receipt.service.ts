@@ -5,8 +5,9 @@ import {
 } from "./expo-receipt.service";
 import { deactivateDeviceToken } from "./notification.service";
 
-const RECEIPT_RETRY_DELAY_MS = 15 * 60 * 1000;
-const MAX_RECEIPT_CHECK_ATTEMPTS = 8;
+const RECEIPT_RETRY_DELAY_MS = 15 * 60 * 1000; // 15 minutes
+// const MAX_RECEIPT_CHECK_ATTEMPTS = 8; // 2 hours (8 * 15 minutes)
+const MAX_RECEIPT_CHECK_ATTEMPTS = 96; // 24 hours (96 * 15 minutes)
 
 interface ProviderTicket {
   ticketId: string;
@@ -32,7 +33,8 @@ export interface ReceiptReconciliationResult {
     | "partially_failed"
     | "failed"
     | "pending"
-    | "already_processed";
+    | "already_processed"
+    | "receipt_unavailable";
   checked: number;
   pending: number;
 }
@@ -198,15 +200,45 @@ export async function reconcileNotificationReceipts(
         },
       },
     );
-  } else if (
-    pendingCount > 0 &&
-    options.checkAttempt < MAX_RECEIPT_CHECK_ATTEMPTS
-  ) {
-    await options.scheduleNextCheck(
-      notificationId,
-      options.checkAttempt + 1,
-      RECEIPT_RETRY_DELAY_MS,
-    );
+
+    // } else if (
+    //   pendingCount > 0 &&
+    //   options.checkAttempt < MAX_RECEIPT_CHECK_ATTEMPTS
+    // ) {
+    //   await options.scheduleNextCheck(
+    //     notificationId,
+    //     options.checkAttempt + 1,
+    //     RECEIPT_RETRY_DELAY_MS,
+    //   );
+    // }
+  } else if (pendingCount > 0) {
+    const nextAttempt = options.checkAttempt + 1;
+
+    if (nextAttempt < MAX_RECEIPT_CHECK_ATTEMPTS) {
+      await options.scheduleNextCheck(
+        notificationId,
+        nextAttempt,
+        RECEIPT_RETRY_DELAY_MS,
+      );
+    } else {
+      await NotificationModel.updateOne(
+        {
+          id: notificationId,
+          deliveryStatus: "accepted",
+        },
+        {
+          $set: {
+            deliveryStatus: "receipt_unavailable",
+          },
+        },
+      );
+
+      return {
+        status: "receipt_unavailable",
+        checked,
+        pending: pendingCount,
+      };
+    }
   }
 
   return {
