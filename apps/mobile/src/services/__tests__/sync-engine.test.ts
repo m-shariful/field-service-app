@@ -149,6 +149,7 @@ describe("sync engine - versioned queued updates", () => {
         id: userId,
         name: "Test User",
         email: "test@example.com",
+        role: "user",
       },
       isAuthenticated: true,
       isLoading: false,

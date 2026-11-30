@@ -66,7 +66,12 @@ export async function listJobs(req: AuthenticatedRequest, res: Response) {
     return sendError(res, "UNAUTHORIZED", "Authentication required", 401);
   }
 
-  return sendSuccess(res, await getJobs(userId));
+  const accessScope = {
+    userId,
+    role: req.user!.role,
+  };
+
+  return sendSuccess(res, await getJobs(accessScope));
 }
 
 export async function getJob(req: AuthenticatedRequest, res: Response) {
@@ -82,7 +87,12 @@ export async function getJob(req: AuthenticatedRequest, res: Response) {
     return sendError(res, "INVALID_JOB_ID", "Invalid job id", 400);
   }
 
-  const job = await getJobById(id, userId);
+  const accessScope = {
+    userId,
+    role: req.user!.role,
+  };
+
+  const job = await getJobById(id, accessScope);
 
   if (!job) {
     return sendError(res, "JOB_NOT_FOUND", "Job not found", 404);
@@ -193,8 +203,12 @@ export async function updateJobStatusController(
 
         try {
           const { status, baseVersion } = validation.data!;
+          const accessScope = {
+            userId,
+            role: req.user!.role,
+          };
 
-          job = await updateJobStatus(id, userId, status, baseVersion);
+          job = await updateJobStatus(id, accessScope, status, baseVersion);
         } catch (error) {
           if (error instanceof JobDeletedError) {
             return {
@@ -378,7 +392,15 @@ export async function deleteJobController(
 
       execute: async () => {
         try {
-          const job = await deleteJob(id, userId, validation.data!.baseVersion);
+          const accessScope = {
+            userId,
+            role: req.user!.role,
+          };
+          const job = await deleteJob(
+            id,
+            accessScope,
+            validation.data!.baseVersion,
+          );
 
           if (!job) {
             return {

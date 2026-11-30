@@ -1,6 +1,20 @@
 import { Job, JobModel, JobPriority, JobStatus } from "../models/job";
 
+import type { UserRole } from "../models/user";
 import { transitionJobStatus } from "./job-status.service";
+
+export interface JobAccessScope {
+  userId: string;
+  role: UserRole;
+}
+
+function buildJobAccessFilter(scope: JobAccessScope): Record<string, unknown> {
+  if (scope.role === "admin") {
+    return {};
+  }
+
+  return { userId: scope.userId };
+}
 
 export class JobVersionConflictError extends Error {
   constructor(
@@ -19,18 +33,21 @@ export class JobDeletedError extends Error {
   }
 }
 
-export async function getJobs(userId: string): Promise<Job[]> {
-  return await JobModel.find({ userId, deletedAt: null }).lean<Job[]>();
+export async function getJobs(scope: JobAccessScope): Promise<Job[]> {
+  return await JobModel.find({
+    ...buildJobAccessFilter(scope),
+    deletedAt: null,
+  }).lean<Job[]>();
 }
 
 export async function getJobById(
   id: string,
-  userId: string,
+  scope: JobAccessScope,
 ): Promise<Job | undefined> {
   return (
     (await JobModel.findOne({
       id,
-      userId,
+      ...buildJobAccessFilter(scope),
       deletedAt: null,
     }).lean<Job>()) || undefined
   );
@@ -97,13 +114,13 @@ export async function createJob(
 
 export async function updateJobStatus(
   id: string,
-  userId: string,
+  scope: JobAccessScope,
   newStatus: JobStatus,
   baseVersion: number,
 ): Promise<Job | undefined> {
   const currentJob = await JobModel.findOne({
     id,
-    userId,
+    ...buildJobAccessFilter(scope),
   }).lean<Job>();
 
   if (!currentJob) {
@@ -149,7 +166,7 @@ export async function updateJobStatus(
   const updatedJob = await JobModel.findOneAndUpdate(
     {
       id,
-      userId,
+      ...buildJobAccessFilter(scope),
       version: baseVersion,
       deletedAt: null,
     },
@@ -176,7 +193,7 @@ export async function updateJobStatus(
    */
   const latestJob = await JobModel.findOne({
     id,
-    userId,
+    ...buildJobAccessFilter(scope),
     deletedAt: null,
   }).lean<Job>();
 
@@ -193,12 +210,12 @@ export async function updateJobStatus(
 
 export async function deleteJob(
   id: string,
-  userId: string,
+  scope: JobAccessScope,
   baseVersion: number,
 ): Promise<Job | undefined> {
   const currentJob = await JobModel.findOne({
     id,
-    userId,
+    ...buildJobAccessFilter(scope),
   }).lean<Job>();
 
   if (!currentJob) {
@@ -217,7 +234,7 @@ export async function deleteJob(
   const deletedJob = await JobModel.findOneAndUpdate(
     {
       id,
-      userId,
+      ...buildJobAccessFilter(scope),
       version: baseVersion,
       deletedAt: null,
     },
@@ -243,7 +260,7 @@ export async function deleteJob(
   // after our first read.
   const latestJob = await JobModel.findOne({
     id,
-    userId,
+    ...buildJobAccessFilter(scope),
   }).lean<Job>();
 
   if (!latestJob) {

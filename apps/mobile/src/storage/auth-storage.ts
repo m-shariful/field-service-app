@@ -1,5 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 
+import type { AuthUser, UserRole } from "@/types/auth";
+
 import { Platform } from "react-native";
 
 // Learning: access and refresh tokens are both credentials,
@@ -18,11 +20,7 @@ const OFFLINE_SESSION_KEY = "field_service_offline_session";
  */
 export const OFFLINE_SESSION_GRACE_MS = 24 * 60 * 60 * 1000;
 
-export interface StoredAuthUser {
-  id: string;
-  name: string;
-  email: string;
-}
+export type StoredAuthUser = AuthUser;
 
 export interface OfflineSession {
   user: StoredAuthUser;
@@ -159,7 +157,9 @@ export async function getOfflineSession(): Promise<OfflineSession | null> {
   }
 
   try {
-    const parsed = JSON.parse(rawValue) as Partial<OfflineSession>;
+    const parsed = JSON.parse(rawValue) as Partial<OfflineSession> & {
+      user?: Partial<StoredAuthUser>;
+    };
 
     if (
       !parsed.user ||
@@ -172,7 +172,20 @@ export async function getOfflineSession(): Promise<OfflineSession | null> {
       return null;
     }
 
-    return parsed as OfflineSession;
+    // Older offline sessions may not contain a role.
+    // Default safely to "user"; only preserve an explicit admin role.
+    const role: UserRole = parsed.user.role === "admin" ? "admin" : "user";
+
+    return {
+      user: {
+        id: parsed.user.id,
+        name: parsed.user.name,
+        email: parsed.user.email,
+        role,
+      },
+      lastServerValidatedAt: parsed.lastServerValidatedAt,
+      offlineAllowedUntil: parsed.offlineAllowedUntil,
+    };
   } catch {
     return null;
   }

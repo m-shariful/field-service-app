@@ -5,6 +5,7 @@ import { setUnauthorizedHandler } from "@/api/client";
 import { getCurrentUser, type AuthResponse } from "@/api/auth";
 
 import { authDebug } from "@/debug/auth-debug";
+import type { AuthUser } from "@/types/auth";
 
 import { ApiError } from "@/api/api-error";
 import {
@@ -17,12 +18,6 @@ import {
   saveOfflineSession,
   saveSessionTokens,
 } from "@/storage/auth-storage";
-
-interface AuthUser {
-  id: string;
-  name: string;
-  email: string;
-}
 
 // Learning: represents the app's current session mode.
 export type SessionMode = "online" | "offline" | "signed_out";

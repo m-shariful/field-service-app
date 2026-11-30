@@ -1,10 +1,6 @@
 import { apiGet, apiPostPublic } from "./client";
 
-export interface AuthUser {
-  id: string;
-  name: string;
-  email: string;
-}
+import type { AuthUser } from "@/types/auth";
 
 export interface AuthResponse {
   data: {

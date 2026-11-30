@@ -65,7 +65,7 @@ function toAuthUser(user: {
     id: user.id,
     name: user.name,
     email: user.email,
-    role: user.role ?? "user", // default to "user" if role is undefined
+    role: user.role === "admin" ? "admin" : "user", // default to "user" if role is undefined
   };
 }
 
