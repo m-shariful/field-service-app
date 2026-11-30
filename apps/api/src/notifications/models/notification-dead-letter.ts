@@ -1,0 +1,120 @@
+import { Schema, model } from "mongoose";
+
+export type NotificationDeadLetterStatus = "open" | "replayed" | "dismissed";
+
+export interface NotificationDeadLetter {
+  jobId: string;
+  queueName: string;
+  jobName: string;
+  notificationId?: string | null;
+
+  attemptsMade: number;
+  maxAttempts: number;
+  failedReason: string;
+  failedAt: Date;
+
+  status: NotificationDeadLetterStatus;
+
+  replayCount: number;
+  lastReplayedAt?: Date | null;
+  replayedJobId?: string | null;
+  dismissedAt?: Date | null;
+
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const notificationDeadLetterSchema = new Schema<NotificationDeadLetter>(
+  {
+    jobId: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
+
+    queueName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    jobName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    notificationId: {
+      type: String,
+      default: null,
+    },
+
+    attemptsMade: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    maxAttempts: {
+      type: Number,
+      required: true,
+      min: 1,
+    },
+
+    failedReason: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 2000,
+    },
+
+    failedAt: {
+      type: Date,
+      required: true,
+    },
+
+    status: {
+      type: String,
+      enum: ["open", "replayed", "dismissed"],
+      default: "open",
+      required: true,
+    },
+
+    replayCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+      required: true,
+    },
+
+    lastReplayedAt: {
+      type: Date,
+      default: null,
+    },
+
+    replayedJobId: {
+      type: String,
+      default: null,
+    },
+
+    dismissedAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+  },
+);
+
+notificationDeadLetterSchema.index({
+  status: 1,
+  failedAt: -1,
+});
+
+export const NotificationDeadLetterModel = model<NotificationDeadLetter>(
+  "NotificationDeadLetter",
+  notificationDeadLetterSchema,
+);

@@ -1,6 +1,7 @@
 import { Worker, type Processor } from "bullmq";
 
 import { getRedisConnectionOptions } from "../config/redis";
+import { recordNotificationDeadLetter } from "../notifications/services/notification-dead-letter.service";
 import type { NotificationJobData } from "../queues/notification.queue";
 import { QUEUE_NAMES } from "../queues/queue.constants";
 
@@ -38,6 +39,7 @@ export function createNotificationWorker(
   worker.on("failed", (job, error) => {
     const maxAttempts = job?.opts.attempts ?? 1;
     const attemptsMade = job?.attemptsMade ?? 0;
+    const isTerminalFailure = attemptsMade >= maxAttempts;
 
     console.error(
       JSON.stringify({
@@ -48,11 +50,52 @@ export function createNotificationWorker(
         notificationId: job?.data.notificationId,
         attemptsMade,
         maxAttempts,
-        willRetry: attemptsMade < maxAttempts,
+        willRetry: !isTerminalFailure,
         message: error.message,
         occurredAt: new Date().toISOString(),
       }),
     );
+
+    if (!job?.id || !isTerminalFailure) {
+      return;
+    }
+
+    void recordNotificationDeadLetter({
+      jobId: job.id,
+      queueName: QUEUE_NAMES.NOTIFICATIONS,
+      jobName: job.name,
+      notificationId: job.data.notificationId,
+      attemptsMade,
+      maxAttempts,
+      failedReason: error.message,
+      failedAt: new Date(),
+    })
+      .then(() => {
+        console.info(
+          JSON.stringify({
+            level: "info",
+            event: "notification.dead_letter.recorded",
+            jobId: job.id,
+            notificationId: job.data.notificationId,
+            occurredAt: new Date().toISOString(),
+          }),
+        );
+      })
+      .catch((persistError: unknown) => {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "notification.dead_letter.persistence_failed",
+            jobId: job.id,
+            notificationId: job.data.notificationId,
+            message:
+              persistError instanceof Error
+                ? persistError.message
+                : "Unknown DLQ persistence error",
+            occurredAt: new Date().toISOString(),
+          }),
+        );
+      });
   });
 
   worker.on("error", (error) => {

@@ -4,6 +4,7 @@ import "./config/dns";
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
 import { deliverExpoPushNotification } from "./notifications/services/expo-push.service";
+import { reconcileFailedNotificationJobs } from "./notifications/services/notification-dead-letter-reconciliation.service";
 import { createNotificationQueue } from "./queues/notification.queue";
 import { createNotificationQueueEvents } from "./queues/notification.queue-events";
 import { NOTIFICATION_JOB_NAMES } from "./queues/queue.constants";
@@ -48,6 +49,53 @@ async function main(): Promise<void> {
 
   await worker.waitUntilReady();
 
+  let reconciliationInProgress = false;
+
+  const runDeadLetterReconciliation = async (): Promise<void> => {
+    if (reconciliationInProgress) {
+      return;
+    }
+
+    reconciliationInProgress = true;
+
+    try {
+      const result = await reconcileFailedNotificationJobs(queue);
+
+      if (result.recorded > 0) {
+        console.info(
+          JSON.stringify({
+            level: "info",
+            event: "notification.dead_letter.reconciliation_completed",
+            ...result,
+            occurredAt: new Date().toISOString(),
+          }),
+        );
+      }
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "notification.dead_letter.reconciliation_failed",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unknown reconciliation error",
+          occurredAt: new Date().toISOString(),
+        }),
+      );
+    } finally {
+      reconciliationInProgress = false;
+    }
+  };
+
+  // Recover failures that may have been missed while the worker was offline.
+  void runDeadLetterReconciliation();
+
+  // Periodically recover failures if the event-based MongoDB write failed.
+  const deadLetterReconciliationInterval = setInterval(() => {
+    void runDeadLetterReconciliation();
+  }, 60_000);
+
   console.log("[Notification Worker] Ready and listening for jobs.");
 
   let shutdownPromise: Promise<void> | undefined;
@@ -60,6 +108,7 @@ async function main(): Promise<void> {
     shutdownPromise = (async () => {
       console.log("[Notification Worker] Shutting down...");
 
+      clearInterval(deadLetterReconciliationInterval);
       await worker.close();
       await queueEvents.close();
       await queue.close();
