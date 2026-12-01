@@ -27,6 +27,11 @@ export interface CreateNotificationInput {
   dedupeKey?: string | null;
 }
 
+export interface CreateNotificationResult {
+  notification: Notification;
+  created: boolean;
+}
+
 export interface RegisterDeviceTokenInput {
   token: string;
   platform: DevicePlatform;
@@ -104,10 +109,9 @@ function decodeCursor(cursor: string): NotificationCursor {
 // -----------------------------------------------------------------------------
 // Notification creation
 // -----------------------------------------------------------------------------
-
-export async function createNotification(
+export async function createNotificationWithResult(
   input: CreateNotificationInput,
-): Promise<Notification> {
+): Promise<CreateNotificationResult> {
   const {
     userId,
     type,
@@ -120,7 +124,7 @@ export async function createNotification(
 
   const normalizedDedupeKey = dedupeKey?.trim() || null;
 
-  // Notifications without a dedupe key are independent events.
+  // Independent notifications are always newly created.
   if (!normalizedDedupeKey) {
     const notification = await NotificationModel.create({
       id: randomUUID(),
@@ -133,16 +137,21 @@ export async function createNotification(
       readAt: null,
     });
 
-    return notification.toObject() as Notification;
+    return {
+      notification: notification.toObject() as Notification,
+      created: true,
+    };
   }
 
-  // Atomic upsert: concurrent retries cannot create duplicate records.
+  const filter = {
+    userId,
+    dedupeKey: normalizedDedupeKey,
+  };
+
   try {
-    const notification = await NotificationModel.findOneAndUpdate(
-      {
-        userId,
-        dedupeKey: normalizedDedupeKey,
-      },
+    // updateOne provides an explicit upsertedCount.
+    const result = await NotificationModel.updateOne(
+      filter,
       {
         $setOnInsert: {
           id: randomUUID(),
@@ -158,37 +167,51 @@ export async function createNotification(
       },
       {
         upsert: true,
-        returnDocument: "after", // Mongoose v7+ uses returnDocument instead of "new: true"
         runValidators: true,
         setDefaultsOnInsert: true,
       },
-    ).lean<Notification>();
+    );
+
+    const notification =
+      await NotificationModel.findOne(filter).lean<Notification>();
 
     if (!notification) {
       throw new Error("NOTIFICATION_CREATION_FAILED");
     }
 
-    return notification;
+    return {
+      notification,
+      created: result.upsertedCount === 1,
+    };
   } catch (error) {
-    // Handle the rare concurrent-upsert unique-index race.
+    // Another concurrent request may have inserted the same dedupe key.
     if (
       typeof error === "object" &&
       error !== null &&
       "code" in error &&
       error.code === 11000
     ) {
-      const existing = await NotificationModel.findOne({
-        userId,
-        dedupeKey: normalizedDedupeKey,
-      }).lean<Notification>();
+      const existing =
+        await NotificationModel.findOne(filter).lean<Notification>();
 
       if (existing) {
-        return existing;
+        return {
+          notification: existing,
+          created: false,
+        };
       }
     }
 
     throw error;
   }
+}
+
+// Backward-compatible API for existing callers.
+export async function createNotification(
+  input: CreateNotificationInput,
+): Promise<Notification> {
+  const result = await createNotificationWithResult(input);
+  return result.notification;
 }
 
 // -----------------------------------------------------------------------------

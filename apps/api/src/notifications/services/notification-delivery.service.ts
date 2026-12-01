@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { JobModel } from "../../models/job";
 import {
   NotificationModel,
   type Notification,
@@ -265,6 +266,54 @@ export async function processNotificationDelivery(
   };
 
   try {
+    // A reminder is valid only while its job remains scheduled
+    // for the exact date/time that generated this notification.
+    if (notification.type === "JOB_REMINDER") {
+      const expectedScheduledAt = notification.data?.scheduledAt;
+
+      const currentJob = notification.jobId
+        ? await JobModel.findOne({
+            id: notification.jobId,
+            userId: notification.userId,
+          })
+            .select("status scheduledAt deletedAt")
+            .lean()
+        : null;
+
+      const isStillEligible =
+        currentJob !== null &&
+        currentJob.status === "scheduled" &&
+        currentJob.deletedAt == null &&
+        typeof expectedScheduledAt === "string" &&
+        currentJob.scheduledAt === expectedScheduledAt;
+
+      if (!isStillEligible) {
+        const skipped = await NotificationModel.updateOne(
+          {
+            id: notificationId,
+            processingLeaseToken: leaseToken,
+            deliveryStatus: "processing",
+          },
+          {
+            $set: {
+              deliveryStatus: "skipped",
+              lastDeliveryError: "JOB_NO_LONGER_ELIGIBLE_FOR_REMINDER",
+            },
+            $unset: {
+              processingLeaseToken: 1,
+              processingLeaseExpiresAt: 1,
+            },
+          },
+        );
+
+        if (skipped.modifiedCount !== 1) {
+          throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
+        }
+
+        return "skipped";
+      }
+    }
+
     const result = await deliver(notification, context);
 
     const update: Record<string, unknown> = {

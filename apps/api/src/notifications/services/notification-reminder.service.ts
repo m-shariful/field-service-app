@@ -1,5 +1,5 @@
 import { JobModel, type Job } from "../../models/job";
-import { createNotification } from "./notification.service";
+import { createNotificationWithResult } from "./notification.service";
 
 interface ReminderJob extends Pick<
   Job,
@@ -105,13 +105,13 @@ export async function scheduleJobReminders(
     const reminders = [
       {
         minutes: intervals.firstReminderMinutes,
-        label: "upcoming-24h",
+        label: "first-reminder", // prod: upcoming-24h, dev: first-reminder
         title: "Upcoming job reminder",
         body: `Your job "${job.title}" is scheduled soon.`,
       },
       {
         minutes: intervals.secondReminderMinutes,
-        label: "upcoming-1h",
+        label: "second-reminder", // prod: upcoming-1h, dev: second-reminder
         title: "Job starting soon",
         body: `Your job "${job.title}" is approaching its scheduled time.`,
       },
@@ -122,7 +122,29 @@ export async function scheduleJobReminders(
         continue;
       }
 
-      const notification = await createNotification({
+      // const notification = await createNotification({
+      //   userId: job.userId,
+      //   type: "JOB_REMINDER",
+      //   title: reminder.title,
+      //   body: reminder.body,
+      //   jobId: job.id,
+      //   data: {
+      //     jobId: job.id,
+      //     scheduledAt: job.scheduledAt,
+      //     reminderMinutes: reminder.minutes,
+      //   },
+      //   dedupeKey: `job-reminder:${job.id}:${job.scheduledAt}:${reminder.label}`,
+      // });
+
+      // // Count only newly created records.
+      // if (
+      //   notification.createdAt &&
+      //   Math.abs(notification.createdAt.getTime() - now.getTime()) < 2_000
+      // ) {
+      //   created += 1;
+      // }
+
+      const result = await createNotificationWithResult({
         userId: job.userId,
         type: "JOB_REMINDER",
         title: reminder.title,
@@ -136,11 +158,7 @@ export async function scheduleJobReminders(
         dedupeKey: `job-reminder:${job.id}:${job.scheduledAt}:${reminder.label}`,
       });
 
-      // Count only newly created records.
-      if (
-        notification.createdAt &&
-        Math.abs(notification.createdAt.getTime() - now.getTime()) < 2_000
-      ) {
+      if (result.created) {
         created += 1;
       }
     }

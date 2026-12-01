@@ -6,15 +6,34 @@ import {
 } from "../services/notification-delivery.service";
 
 import { randomUUID } from "node:crypto";
+import { JobModel } from "../../models/job";
 import { NotificationModel } from "../models/notification";
 
 async function createQueuedNotification() {
+  const jobId = randomUUID();
+  const scheduledAt = new Date(Date.now() + 60_000).toISOString();
+
+  await JobModel.create({
+    id: jobId,
+    userId: "user-1",
+    title: "Test job",
+    scheduledAt,
+    location: "Test location",
+    status: "scheduled",
+    priority: "medium",
+  });
+
   return NotificationModel.create({
     id: randomUUID(),
     userId: "user-1",
     type: "JOB_REMINDER",
     title: "Job reminder",
     body: "Your job is scheduled.",
+    jobId,
+    data: {
+      jobId,
+      scheduledAt,
+    },
     deliveryStatus: "queued",
   });
 }
@@ -279,5 +298,90 @@ describe("notification delivery lifecycle", () => {
     expect(afterRetry?.deliveryStatus).toBe("accepted");
     expect(afterRetry?.providerTickets).toHaveLength(1);
     expect(afterRetry?.providerTicketIds).toEqual(["ticket-checkpoint-1"]);
+  });
+
+  it("skips a reminder when its job has already been completed", async () => {
+    const jobId = randomUUID();
+    const scheduledAt = new Date(Date.now() + 60_000).toISOString();
+
+    await JobModel.create({
+      id: jobId,
+      userId: "user-1",
+      title: "Completed job",
+      scheduledAt,
+      location: "Test location",
+      status: "completed",
+      priority: "medium",
+    });
+
+    const notification = await NotificationModel.create({
+      id: randomUUID(),
+      userId: "user-1",
+      type: "JOB_REMINDER",
+      title: "Job reminder",
+      body: "Your job is scheduled.",
+      jobId,
+      data: { jobId, scheduledAt },
+      deliveryStatus: "queued",
+    });
+
+    const deliver = vi.fn();
+
+    const result = await processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+    );
+
+    expect(result).toBe("skipped");
+    expect(deliver).not.toHaveBeenCalled();
+
+    const stored = await NotificationModel.findOne({
+      id: notification.id,
+    })
+      .select("+deliveryStatus")
+      .lean();
+
+    expect(stored?.deliveryStatus).toBe("skipped");
+  });
+
+  it("skips a reminder when the job schedule has changed", async () => {
+    const jobId = randomUUID();
+    const originalScheduledAt = new Date(Date.now() + 60_000).toISOString();
+
+    await JobModel.create({
+      id: jobId,
+      userId: "user-1",
+      title: "Rescheduled job",
+      scheduledAt: new Date(Date.now() + 120_000).toISOString(),
+      location: "Test location",
+      status: "scheduled",
+      priority: "medium",
+    });
+
+    const notification = await NotificationModel.create({
+      id: randomUUID(),
+      userId: "user-1",
+      type: "JOB_REMINDER",
+      title: "Job reminder",
+      body: "Your job is scheduled.",
+      jobId,
+      data: {
+        jobId,
+        scheduledAt: originalScheduledAt,
+      },
+      deliveryStatus: "queued",
+    });
+
+    const deliver = vi.fn();
+
+    const result = await processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+    );
+
+    expect(result).toBe("skipped");
+    expect(deliver).not.toHaveBeenCalled();
   });
 });
