@@ -1,10 +1,14 @@
 import "./bootstrap";
 import "./config/dns";
 
+import {
+  getReminderIntervals,
+  scheduleJobReminders,
+} from "./notifications/services/notification-reminder.service";
+
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
 import { dispatchPendingNotifications } from "./notifications/services/notification-outbox.service";
-import { scheduleJobReminders } from "./notifications/services/notification-reminder.service";
 import { createNotificationQueue } from "./queues/notification.queue";
 
 const DEFAULT_INTERVAL_MS = 5_000;
@@ -15,9 +19,7 @@ function readPositiveInteger(
   fallback: number,
   name: string,
 ): number {
-  if (!value) {
-    return fallback;
-  }
+  if (!value) return fallback;
 
   const parsed = Number(value);
 
@@ -26,6 +28,17 @@ function readPositiveInteger(
   }
 
   return parsed;
+}
+
+function logError(event: string, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event,
+      message: error instanceof Error ? error.message : "Unknown error",
+      occurredAt: new Date().toISOString(),
+    }),
+  );
 }
 
 async function main(): Promise<void> {
@@ -41,106 +54,165 @@ async function main(): Promise<void> {
     "NOTIFICATION_DISPATCH_BATCH_SIZE",
   );
 
-  await connectToDatabase();
+  // Fail fast if reminder configuration is invalid.
+  getReminderIntervals();
 
-  const queue = createNotificationQueue();
+  let queue: ReturnType<typeof createNotificationQueue> | undefined;
 
-  queue.on("error", (error) => {
-    console.error("[Notification Dispatcher] Queue error:", error.message);
-  });
+  try {
+    await connectToDatabase();
 
-  let stopping = false;
-  let shutdownPromise: Promise<void> | undefined;
-  let wakeDelay: (() => void) | undefined;
+    queue = createNotificationQueue();
 
-  const waitForNextCycle = (): Promise<void> =>
-    new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        wakeDelay = undefined;
-        resolve();
-      }, intervalMs);
-
-      wakeDelay = () => {
-        clearTimeout(timer);
-        wakeDelay = undefined;
-        resolve();
-      };
+    queue.on("error", (error) => {
+      logError("notification.dispatcher.queue_error", error);
     });
 
-  const runLoop = async (): Promise<void> => {
-    while (!stopping) {
-      try {
-        const reminderResult = await scheduleJobReminders();
+    await queue.waitUntilReady();
 
-        if (reminderResult.created > 0) {
-          console.log(
-            `[Job Reminder Scheduler] Scanned: ${reminderResult.scanned}, created: ${reminderResult.created}`,
-          );
+    console.info(
+      JSON.stringify({
+        level: "info",
+        event: "notification.dispatcher.ready",
+        intervalMs,
+        batchSize,
+        occurredAt: new Date().toISOString(),
+      }),
+    );
+
+    let stopping = false;
+    let shutdownPromise: Promise<void> | undefined;
+    let wakeDelay: (() => void) | undefined;
+    let runLoopPromise: Promise<void>;
+
+    const waitForNextCycle = (): Promise<void> =>
+      new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          wakeDelay = undefined;
+          resolve();
+        }, intervalMs);
+
+        wakeDelay = () => {
+          clearTimeout(timer);
+          wakeDelay = undefined;
+          resolve();
+        };
+      });
+
+    const runLoop = async (): Promise<void> => {
+      while (!stopping) {
+        // Reminder scheduling must not prevent outbox dispatch.
+        try {
+          const result = await scheduleJobReminders();
+
+          if (result.created > 0) {
+            console.info(
+              JSON.stringify({
+                level: "info",
+                event: "notification.reminders.scheduled",
+                ...result,
+                occurredAt: new Date().toISOString(),
+              }),
+            );
+          }
+        } catch (error) {
+          logError("notification.reminders.scheduling_failed", error);
         }
 
-        const result = await dispatchPendingNotifications(queue, {
-          batchSize,
-        });
+        if (!stopping && queue) {
+          try {
+            const result = await dispatchPendingNotifications(queue, {
+              batchSize,
+            });
 
-        if (result.claimed > 0) {
-          console.log(
-            `[Notification Dispatcher] Claimed: ${result.claimed}, queued: ${result.queued}`,
-          );
+            if (result.claimed > 0) {
+              console.info(
+                JSON.stringify({
+                  level: "info",
+                  event: "notification.outbox.dispatched",
+                  ...result,
+                  occurredAt: new Date().toISOString(),
+                }),
+              );
+            }
+          } catch (error) {
+            logError("notification.outbox.dispatch_failed", error);
+          }
         }
-      } catch (error) {
-        console.error(
-          "[Notification Dispatcher] Dispatch cycle failed:",
-          error,
+
+        if (!stopping) {
+          await waitForNextCycle();
+        }
+      }
+    };
+
+    const shutdown = (): Promise<void> => {
+      if (shutdownPromise) return shutdownPromise;
+
+      shutdownPromise = (async () => {
+        console.info(
+          JSON.stringify({
+            level: "info",
+            event: "notification.dispatcher.shutdown_started",
+            occurredAt: new Date().toISOString(),
+          }),
         );
-      }
 
-      if (!stopping) {
-        await waitForNextCycle();
-      }
-    }
-  };
+        stopping = true;
+        wakeDelay?.();
 
-  const shutdown = (): Promise<void> => {
-    if (shutdownPromise) {
+        // Let the active cycle finish before closing dependencies.
+        await runLoopPromise;
+
+        await queue?.close();
+        await mongoose.disconnect();
+
+        console.info(
+          JSON.stringify({
+            level: "info",
+            event: "notification.dispatcher.shutdown_completed",
+            occurredAt: new Date().toISOString(),
+          }),
+        );
+      })();
+
       return shutdownPromise;
-    }
+    };
 
-    shutdownPromise = (async () => {
-      console.log("[Notification Dispatcher] Shutting down...");
+    const handleSignal = (signal: NodeJS.Signals): void => {
+      console.info(`[Notification Dispatcher] Received ${signal}`);
 
-      stopping = true;
-      wakeDelay?.();
+      void shutdown().catch((error) => {
+        logError("notification.dispatcher.shutdown_failed", error);
+        process.exitCode = 1;
+      });
+    };
 
-      // Wait for the current dispatch cycle to finish.
-      await runLoopPromise;
+    runLoopPromise = runLoop();
 
-      await queue.close();
-      await mongoose.disconnect();
+    process.once("SIGINT", handleSignal);
+    process.once("SIGTERM", handleSignal);
 
-      console.log("[Notification Dispatcher] Shutdown complete.");
-    })();
+    await runLoopPromise;
+  } catch (error) {
+    logError("notification.dispatcher.fatal_error", error);
 
-    return shutdownPromise;
-  };
-
-  const handleSignal = (signal: NodeJS.Signals): void => {
-    console.log(`[Notification Dispatcher] Received ${signal}`);
-
-    void shutdown().catch((error) => {
-      console.error("[Notification Dispatcher] Shutdown failed:", error);
-      process.exitCode = 1;
+    await queue?.close().catch((closeError) => {
+      logError("notification.dispatcher.queue_close_failed", closeError);
     });
-  };
 
-  process.once("SIGINT", handleSignal);
-  process.once("SIGTERM", handleSignal);
+    await mongoose.disconnect().catch((disconnectError) => {
+      logError(
+        "notification.dispatcher.database_disconnect_failed",
+        disconnectError,
+      );
+    });
 
-  const runLoopPromise = runLoop();
-
-  await runLoopPromise;
+    process.exitCode = 1;
+  }
 }
 
-main().catch(async (error) => {
+void main().catch(async (error) => {
   console.error("[Notification Dispatcher] Fatal error:", error);
 
   await mongoose.disconnect().catch(() => undefined);

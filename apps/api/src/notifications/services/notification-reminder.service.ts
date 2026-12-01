@@ -58,33 +58,35 @@ export async function scheduleJobReminders(
 ): Promise<{ scanned: number; created: number }> {
   const now = options.now ?? new Date();
 
-  const intervals = {
-    firstReminderMinutes:
-      options.firstReminderMinutes ??
-      getReminderIntervals().firstReminderMinutes,
+  const configuredIntervals =
+    options.firstReminderMinutes === undefined ||
+    options.secondReminderMinutes === undefined
+      ? getReminderIntervals()
+      : undefined;
 
-    secondReminderMinutes:
-      options.secondReminderMinutes ??
-      getReminderIntervals().secondReminderMinutes,
-  };
+  const firstReminderMinutes =
+    options.firstReminderMinutes ?? configuredIntervals!.firstReminderMinutes;
+
+  const secondReminderMinutes =
+    options.secondReminderMinutes ?? configuredIntervals!.secondReminderMinutes;
 
   if (
-    !Number.isInteger(intervals.firstReminderMinutes) ||
-    !Number.isInteger(intervals.secondReminderMinutes) ||
-    intervals.firstReminderMinutes <= intervals.secondReminderMinutes ||
-    intervals.secondReminderMinutes < 1
+    !Number.isInteger(firstReminderMinutes) ||
+    !Number.isInteger(secondReminderMinutes) ||
+    secondReminderMinutes < 1 ||
+    firstReminderMinutes <= secondReminderMinutes
   ) {
     throw new Error("INVALID_JOB_REMINDER_INTERVALS");
   }
-
-  const maxWindowMs = intervals.firstReminderMinutes * 60_000;
 
   const jobs = await JobModel.find({
     status: "scheduled",
     deletedAt: null,
     scheduledAt: {
       $gt: now.toISOString(),
-      $lte: new Date(now.getTime() + maxWindowMs).toISOString(),
+      $lte: new Date(
+        now.getTime() + firstReminderMinutes * 60_000,
+      ).toISOString(),
     },
   })
     .select("id userId title scheduledAt location")
@@ -104,14 +106,14 @@ export async function scheduleJobReminders(
 
     const reminders = [
       {
-        minutes: intervals.firstReminderMinutes,
-        label: "first-reminder", // prod: upcoming-24h, dev: first-reminder
+        minutes: firstReminderMinutes,
+        label: "first-reminder",
         title: "Upcoming job reminder",
         body: `Your job "${job.title}" is scheduled soon.`,
       },
       {
-        minutes: intervals.secondReminderMinutes,
-        label: "second-reminder", // prod: upcoming-1h, dev: second-reminder
+        minutes: secondReminderMinutes,
+        label: "second-reminder",
         title: "Job starting soon",
         body: `Your job "${job.title}" is approaching its scheduled time.`,
       },
@@ -121,28 +123,6 @@ export async function scheduleJobReminders(
       if (remainingMinutes > reminder.minutes) {
         continue;
       }
-
-      // const notification = await createNotification({
-      //   userId: job.userId,
-      //   type: "JOB_REMINDER",
-      //   title: reminder.title,
-      //   body: reminder.body,
-      //   jobId: job.id,
-      //   data: {
-      //     jobId: job.id,
-      //     scheduledAt: job.scheduledAt,
-      //     reminderMinutes: reminder.minutes,
-      //   },
-      //   dedupeKey: `job-reminder:${job.id}:${job.scheduledAt}:${reminder.label}`,
-      // });
-
-      // // Count only newly created records.
-      // if (
-      //   notification.createdAt &&
-      //   Math.abs(notification.createdAt.getTime() - now.getTime()) < 2_000
-      // ) {
-      //   created += 1;
-      // }
 
       const result = await createNotificationWithResult({
         userId: job.userId,

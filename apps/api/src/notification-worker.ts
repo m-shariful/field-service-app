@@ -11,129 +11,200 @@ import { NOTIFICATION_JOB_NAMES } from "./queues/queue.constants";
 import { createNotificationProcessor } from "./workers/notification.processor";
 import { createNotificationWorker } from "./workers/notification.worker";
 
-async function main(): Promise<void> {
-  await connectToDatabase();
-
-  const queue = createNotificationQueue();
-
-  const queueEvents = createNotificationQueueEvents();
-
-  await queueEvents.waitUntilReady();
-
-  await queue.waitUntilReady();
-
-  const scheduleReceiptCheck = async (
-    notificationId: string,
-    checkAttempt: number,
-    delay: number,
-  ): Promise<void> => {
-    await queue.add(
-      NOTIFICATION_JOB_NAMES.RECEIPT_CHECK,
-      {
-        notificationId,
-        checkAttempt,
-      },
-      {
-        jobId: `notification-receipt-${notificationId}-${checkAttempt}`,
-        delay,
-      },
-    );
-  };
-
-  const processor = createNotificationProcessor(
-    deliverExpoPushNotification,
-    scheduleReceiptCheck,
+function logError(event: string, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event,
+      message: error instanceof Error ? error.message : "Unknown error",
+      occurredAt: new Date().toISOString(),
+    }),
   );
+}
 
-  const worker = createNotificationWorker(processor);
+async function main(): Promise<void> {
+  let queue: ReturnType<typeof createNotificationQueue> | undefined;
+  let queueEvents: ReturnType<typeof createNotificationQueueEvents> | undefined;
+  let worker: ReturnType<typeof createNotificationWorker> | undefined;
 
-  await worker.waitUntilReady();
+  let deadLetterReconciliationInterval:
+    | ReturnType<typeof setInterval>
+    | undefined;
 
-  let reconciliationInProgress = false;
-
-  const runDeadLetterReconciliation = async (): Promise<void> => {
-    if (reconciliationInProgress) {
-      return;
-    }
-
-    reconciliationInProgress = true;
-
-    try {
-      const result = await reconcileFailedNotificationJobs(queue);
-
-      if (result.recorded > 0) {
-        console.info(
-          JSON.stringify({
-            level: "info",
-            event: "notification.dead_letter.reconciliation_completed",
-            ...result,
-            occurredAt: new Date().toISOString(),
-          }),
-        );
-      }
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: "error",
-          event: "notification.dead_letter.reconciliation_failed",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Unknown reconciliation error",
-          occurredAt: new Date().toISOString(),
-        }),
-      );
-    } finally {
-      reconciliationInProgress = false;
-    }
-  };
-
-  // Recover failures that may have been missed while the worker was offline.
-  void runDeadLetterReconciliation();
-
-  // Periodically recover failures if the event-based MongoDB write failed.
-  const deadLetterReconciliationInterval = setInterval(() => {
-    void runDeadLetterReconciliation();
-  }, 60_000);
-
-  console.log("[Notification Worker] Ready and listening for jobs.");
-
+  let reconciliationPromise: Promise<void> | undefined;
+  let stopping = false;
   let shutdownPromise: Promise<void> | undefined;
 
-  const shutdown = (): Promise<void> => {
-    if (shutdownPromise) {
-      return shutdownPromise;
+  const runDeadLetterReconciliation = (): Promise<void> => {
+    if (stopping) return Promise.resolve();
+
+    if (reconciliationPromise) {
+      return reconciliationPromise;
     }
 
+    const task = (async () => {
+      try {
+        const result = await reconcileFailedNotificationJobs(queue!);
+
+        if (result.recorded > 0) {
+          console.info(
+            JSON.stringify({
+              level: "info",
+              event: "notification.dead_letter.reconciliation_completed",
+              ...result,
+              occurredAt: new Date().toISOString(),
+            }),
+          );
+        }
+      } catch (error) {
+        logError("notification.dead_letter.reconciliation_failed", error);
+      }
+    })();
+
+    reconciliationPromise = task;
+
+    void task.finally(() => {
+      if (reconciliationPromise === task) {
+        reconciliationPromise = undefined;
+      }
+    });
+
+    return task;
+  };
+
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
+
+    stopping = true;
+
     shutdownPromise = (async () => {
-      console.log("[Notification Worker] Shutting down...");
+      console.info("[Notification Worker] Shutting down...");
 
-      clearInterval(deadLetterReconciliationInterval);
-      await worker.close();
-      await queueEvents.close();
-      await queue.close();
-      await mongoose.disconnect();
+      if (deadLetterReconciliationInterval) {
+        clearInterval(deadLetterReconciliationInterval);
+      }
 
-      console.log("[Notification Worker] Shutdown complete.");
+      // Do not disconnect MongoDB while reconciliation is still using it.
+      await reconciliationPromise;
+
+      let shutdownFailed = false;
+
+      const closeResource = async (
+        name: string,
+        close: () => Promise<unknown>,
+      ): Promise<void> => {
+        try {
+          await close();
+        } catch (error) {
+          shutdownFailed = true;
+          logError(`notification.worker.${name}_close_failed`, error);
+        }
+      };
+
+      // Worker.close() waits for active jobs to finish.
+      if (worker) {
+        await closeResource("worker", () => worker!.close());
+      }
+
+      if (queueEvents) {
+        await closeResource("queue_events", () => queueEvents!.close());
+      }
+
+      if (queue) {
+        await closeResource("queue", () => queue!.close());
+      }
+
+      await closeResource("database", () => mongoose.disconnect());
+
+      if (shutdownFailed) {
+        throw new Error("NOTIFICATION_WORKER_SHUTDOWN_INCOMPLETE");
+      }
+
+      console.info("[Notification Worker] Shutdown complete.");
     })();
 
     return shutdownPromise;
   };
 
-  const handleSignal = (signal: NodeJS.Signals): void => {
-    console.log(`[Notification Worker] Received ${signal}`);
+  try {
+    await connectToDatabase();
 
-    void shutdown().catch((error) => {
-      console.error("[Notification Worker] Shutdown failed:", error);
-      process.exitCode = 1;
+    queue = createNotificationQueue();
+    queueEvents = createNotificationQueueEvents();
+
+    queue.on("error", (error) => {
+      logError("notification.worker.queue_error", error);
     });
-  };
 
-  process.once("SIGINT", handleSignal);
-  process.once("SIGTERM", handleSignal);
+    await Promise.all([queue.waitUntilReady(), queueEvents.waitUntilReady()]);
+
+    const scheduleReceiptCheck = async (
+      notificationId: string,
+      checkAttempt: number,
+      delay: number,
+    ): Promise<void> => {
+      await queue!.add(
+        NOTIFICATION_JOB_NAMES.RECEIPT_CHECK,
+        {
+          notificationId,
+          checkAttempt,
+        },
+        {
+          jobId: `notification-receipt-${notificationId}-${checkAttempt}`,
+          delay,
+        },
+      );
+    };
+
+    const processor = createNotificationProcessor(
+      deliverExpoPushNotification,
+      scheduleReceiptCheck,
+    );
+
+    worker = createNotificationWorker(processor);
+
+    await worker.waitUntilReady();
+
+    // Recover failures that may have been missed while offline.
+    void runDeadLetterReconciliation();
+
+    deadLetterReconciliationInterval = setInterval(() => {
+      void runDeadLetterReconciliation();
+    }, 60_000);
+
+    console.info(
+      JSON.stringify({
+        level: "info",
+        event: "notification.worker.ready",
+        occurredAt: new Date().toISOString(),
+      }),
+    );
+
+    const handleSignal = (signal: NodeJS.Signals): void => {
+      console.info(`[Notification Worker] Received ${signal}`);
+
+      void shutdown().catch((error) => {
+        logError("notification.worker.shutdown_failed", error);
+        process.exitCode = 1;
+      });
+    };
+
+    process.once("SIGINT", handleSignal);
+    process.once("SIGTERM", handleSignal);
+  } catch (error) {
+    logError("notification.worker.startup_failed", error);
+
+    try {
+      await shutdown();
+    } catch (shutdownError) {
+      logError("notification.worker.startup_cleanup_failed", shutdownError);
+    }
+
+    process.exitCode = 1;
+  }
 }
 
-main().catch(async (error) => {
+void main().catch(async (error) => {
   console.error("[Notification Worker] Fatal error:", error);
 
   await mongoose.disconnect().catch(() => undefined);
