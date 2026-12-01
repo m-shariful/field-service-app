@@ -4,6 +4,7 @@ import "./config/dns";
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
 import { dispatchPendingNotifications } from "./notifications/services/notification-outbox.service";
+import { scheduleJobReminders } from "./notifications/services/notification-reminder.service";
 import { createNotificationQueue } from "./queues/notification.queue";
 
 const DEFAULT_INTERVAL_MS = 5_000;
@@ -69,6 +70,14 @@ async function main(): Promise<void> {
   const runLoop = async (): Promise<void> => {
     while (!stopping) {
       try {
+        const reminderResult = await scheduleJobReminders();
+
+        if (reminderResult.created > 0) {
+          console.log(
+            `[Job Reminder Scheduler] Scanned: ${reminderResult.scanned}, created: ${reminderResult.created}`,
+          );
+        }
+
         const result = await dispatchPendingNotifications(queue, {
           batchSize,
         });
