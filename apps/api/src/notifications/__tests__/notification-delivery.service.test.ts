@@ -221,4 +221,63 @@ describe("notification delivery lifecycle", () => {
     expect(result).toBe("accepted");
     expect(deliver).toHaveBeenCalledOnce();
   });
+
+  it("preserves accepted batch checkpoints and exposes them on retry", async () => {
+    const notification = await createQueuedNotification();
+
+    const acceptedTicket = {
+      ticketId: "ticket-checkpoint-1",
+      deviceToken: "ExpoPushToken[device-1]",
+      status: "pending" as const,
+    };
+
+    const deliver = vi
+      .fn()
+      .mockImplementationOnce(async (_notification, context) => {
+        await context.checkpoint([acceptedTicket]);
+        throw new Error("Temporary failure on the next batch");
+      })
+      .mockImplementationOnce(async (_notification, context) => {
+        expect(context.acceptedDeviceTokens).toContain(
+          "ExpoPushToken[device-1]",
+        );
+
+        return { status: "accepted" as const };
+      });
+
+    await expect(
+      processNotificationDelivery(notification.id, job, deliver),
+    ).rejects.toThrow("Temporary failure on the next batch");
+
+    const afterFirstAttempt = await NotificationModel.findOne({
+      id: notification.id,
+    })
+      .select("+deliveryStatus +providerTickets +providerTicketIds")
+      .lean();
+
+    expect(afterFirstAttempt?.deliveryStatus).toBe("queued");
+    expect(afterFirstAttempt?.providerTickets).toHaveLength(1);
+    expect(afterFirstAttempt?.providerTicketIds).toContain(
+      "ticket-checkpoint-1",
+    );
+
+    const retryResult = await processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+    );
+
+    expect(retryResult).toBe("accepted");
+    expect(deliver).toHaveBeenCalledTimes(2);
+
+    const afterRetry = await NotificationModel.findOne({
+      id: notification.id,
+    })
+      .select("+deliveryStatus +providerTickets +providerTicketIds")
+      .lean();
+
+    expect(afterRetry?.deliveryStatus).toBe("accepted");
+    expect(afterRetry?.providerTickets).toHaveLength(1);
+    expect(afterRetry?.providerTicketIds).toEqual(["ticket-checkpoint-1"]);
+  });
 });

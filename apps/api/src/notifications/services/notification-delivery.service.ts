@@ -4,6 +4,7 @@ import {
   NotificationModel,
   type Notification,
   type NotificationDeliveryStatus,
+  type NotificationProviderTicket,
 } from "../models/notification";
 
 const PROCESSING_LEASE_DURATION_MS = 45_000;
@@ -23,10 +24,21 @@ export interface NotificationDeliveryResult {
   providerTickets?: Array<{
     ticketId: string;
     deviceToken: string;
-    status: "pending" | "error";
+    status: "pending" | "ok" | "error";
     errorCode?: string | null;
     errorMessage?: string | null;
   }>;
+}
+
+export interface NotificationDeliveryContext {
+  /** Device tokens already accepted by Expo in an earlier attempt. */
+  acceptedDeviceTokens: string[];
+
+  /**
+   * Persist a successful batch immediately.
+   * The write is conditional on the current worker lease.
+   */
+  checkpoint: (tickets: NotificationProviderTicket[]) => Promise<void>;
 }
 
 export type NotificationDeliveryHandler = (
@@ -34,6 +46,7 @@ export type NotificationDeliveryHandler = (
     Notification,
     "id" | "userId" | "title" | "body" | "data" | "type" | "jobId"
   >,
+  context: NotificationDeliveryContext,
 ) => Promise<NotificationDeliveryResult>;
 
 export interface NotificationJobAttempt {
@@ -65,6 +78,7 @@ type ClaimedNotification = Pick<
   "id" | "userId" | "title" | "body" | "data" | "type" | "jobId"
 > & {
   processingLeaseToken: string;
+  providerTickets: NotificationProviderTicket[];
 };
 
 async function claimNotification(
@@ -101,7 +115,9 @@ async function claimNotification(
       returnDocument: "after",
     },
   )
-    .select("+deliveryStatus +deliveryAttempts +processingLeaseToken")
+    .select(
+      "+deliveryStatus +deliveryAttempts +processingLeaseToken +providerTickets",
+    )
     .lean();
 
   if (!notification) {
@@ -117,6 +133,7 @@ async function claimNotification(
     type: notification.type,
     processingLeaseToken: notification.processingLeaseToken!,
     jobId: notification.jobId ?? null,
+    providerTickets: notification.providerTickets ?? [],
   };
 }
 
@@ -205,31 +222,87 @@ export async function processNotificationDelivery(
 
   const leaseToken = notification.processingLeaseToken;
 
-  try {
-    const result = await deliver(notification);
+  const acceptedDeviceTokens = [
+    ...new Set(
+      notification.providerTickets.map((ticket) => ticket.deviceToken),
+    ),
+  ];
 
-    const update = await NotificationModel.updateOne(
+  const context: NotificationDeliveryContext = {
+    acceptedDeviceTokens,
+
+    checkpoint: async (tickets) => {
+      if (tickets.length === 0) {
+        return;
+      }
+
+      const ticketIds = tickets.map((ticket) => ticket.ticketId);
+
+      const update = await NotificationModel.updateOne(
+        {
+          id: notificationId,
+          processingLeaseToken: leaseToken,
+          deliveryStatus: "processing",
+        },
+        {
+          $addToSet: {
+            providerTickets: { $each: tickets },
+            providerTicketIds: { $each: ticketIds },
+          },
+        },
+      );
+
+      if (update.matchedCount !== 1) {
+        throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
+      }
+
+      for (const ticket of tickets) {
+        if (!acceptedDeviceTokens.includes(ticket.deviceToken)) {
+          acceptedDeviceTokens.push(ticket.deviceToken);
+        }
+      }
+    },
+  };
+
+  try {
+    const result = await deliver(notification, context);
+
+    const update: Record<string, unknown> = {
+      $set: {
+        deliveryStatus: result.status,
+        acceptedAt: result.status === "accepted" ? now() : null,
+        lastDeliveryError: null,
+      },
+      $unset: {
+        processingLeaseToken: 1,
+        processingLeaseExpiresAt: 1,
+      },
+    };
+
+    // Preserve incremental checkpoints and support other delivery handlers.
+    if (result.providerTickets?.length) {
+      update.$addToSet = {
+        providerTickets: { $each: result.providerTickets },
+        providerTicketIds: {
+          $each: result.providerTickets.map((ticket) => ticket.ticketId),
+        },
+      };
+    } else if (result.providerTicketIds?.length) {
+      update.$addToSet = {
+        providerTicketIds: { $each: result.providerTicketIds },
+      };
+    }
+
+    const saved = await NotificationModel.updateOne(
       {
         id: notificationId,
         processingLeaseToken: leaseToken,
         deliveryStatus: "processing",
       },
-      {
-        $set: {
-          deliveryStatus: result.status,
-          acceptedAt: result.status === "accepted" ? now() : null,
-          providerTicketIds: result.providerTicketIds ?? [],
-          lastDeliveryError: null,
-          providerTickets: result.providerTickets ?? [],
-        },
-        $unset: {
-          processingLeaseToken: 1,
-          processingLeaseExpiresAt: 1,
-        },
-      },
+      update,
     );
 
-    if (update.modifiedCount !== 1) {
+    if (saved.modifiedCount !== 1) {
       throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
     }
 
@@ -240,7 +313,6 @@ export async function processNotificationDelivery(
 
     const permanent = error instanceof PermanentNotificationDeliveryError;
     const finalAttempt = job.attemptsMade + 1 >= job.attempts;
-
     const failed = permanent || finalAttempt;
 
     await releaseClaim(

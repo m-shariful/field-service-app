@@ -120,15 +120,13 @@ async function sendExpoBatch(
 
 export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
   notification,
+  context,
 ) => {
   const devices = await getEnabledDeviceTokens(notification.userId);
 
-  if (devices.length === 0) {
-    return { status: "skipped" };
-  }
+  const alreadyAccepted = new Set(context.acceptedDeviceTokens);
 
   const validDevices: DeviceToken[] = [];
-  const transientErrors: string[] = [];
 
   for (const device of devices) {
     if (!isExpoPushToken(device.token)) {
@@ -136,20 +134,22 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
       continue;
     }
 
+    // Expo already accepted this device in an earlier attempt.
+    if (alreadyAccepted.has(device.token)) {
+      continue;
+    }
+
     validDevices.push(device);
   }
 
   if (validDevices.length === 0) {
-    return { status: "skipped" };
+    return {
+      status: context.acceptedDeviceTokens.length > 0 ? "accepted" : "skipped",
+    };
   }
 
-  const acceptedTickets: Array<{
-    ticketId: string;
-    deviceToken: string;
-    status: "pending";
-  }> = [];
-
   let permanentFailures = 0;
+  const transientErrors: string[] = [];
 
   for (let offset = 0; offset < validDevices.length; offset += MAX_BATCH_SIZE) {
     const batch = validDevices.slice(offset, offset + MAX_BATCH_SIZE);
@@ -171,6 +171,12 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
 
     const tickets = await sendExpoBatch(messages);
 
+    const acceptedBatch: Array<{
+      ticketId: string;
+      deviceToken: string;
+      status: "pending";
+    }> = [];
+
     for (let index = 0; index < tickets.length; index += 1) {
       const ticket = tickets[index];
       const device = batch[index];
@@ -180,7 +186,7 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
       }
 
       if (ticket.status === "ok" && ticket.id) {
-        acceptedTickets.push({
+        acceptedBatch.push({
           ticketId: ticket.id,
           deviceToken: device.token,
           status: "pending",
@@ -207,41 +213,29 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
         );
       }
 
-      // Rate limits and unknown provider errors should be retried.
-      // if (acceptedTickets.length === 0) {
-      //   throw new Error(`${errorCode}: ${errorMessage}`);
-      // }
+      // Keep retryable ticket errors for the next BullMQ attempt.
       transientErrors.push(`${errorCode}: ${errorMessage}`);
+    }
 
-      console.error(
-        `[Expo Push] Partial failure for notification ${notification.id}: ${errorCode}`,
-      );
+    // Persist this batch before sending the next one.
+    if (acceptedBatch.length > 0) {
+      await context.checkpoint(acceptedBatch);
     }
   }
 
-  if (acceptedTickets.length === 0) {
-    if (transientErrors.length > 0) {
-      throw new Error(transientErrors[0]);
-    }
+  if (transientErrors.length > 0) {
+    // Previously accepted batches remain checkpointed.
+    // A retry will send only to devices that were not accepted.
+    throw new Error(transientErrors[0]);
+  }
 
-    if (permanentFailures > 0) {
-      return { status: "skipped" };
-    }
+  if (context.acceptedDeviceTokens.length === 0 && permanentFailures > 0) {
+    return { status: "skipped" };
+  }
 
+  if (context.acceptedDeviceTokens.length === 0) {
     throw new Error("EXPO_PUSH_NO_ACCEPTED_TICKETS");
   }
 
-  // Log transient errors for accepted tickets, but don't fail the delivery.
-  if (transientErrors.length > 0) {
-    console.error(
-      `[Expo Push] Partial failures for notification ${notification.id}:`,
-      transientErrors,
-    );
-  }
-
-  return {
-    status: "accepted",
-    providerTicketIds: acceptedTickets.map((ticket) => ticket.ticketId),
-    providerTickets: acceptedTickets,
-  };
+  return { status: "accepted" };
 };
