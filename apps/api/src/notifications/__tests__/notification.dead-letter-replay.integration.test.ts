@@ -5,6 +5,10 @@ import type {
   NotificationJobName,
 } from "../../queues/notification.queue";
 import {
+  NotificationDeadLetterDismissError,
+  dismissNotificationDeadLetter,
+} from "../services/notification-dead-letter-dismiss.service";
+import {
   NotificationDeadLetterReplayError,
   replayNotificationDeadLetter,
 } from "../services/notification-dead-letter-replay.service";
@@ -172,6 +176,99 @@ describe.skipIf(!integrationEnabled)(
           (job) => job.data.notificationId === deadLetter.notificationId,
         ),
       ).toHaveLength(1);
+    });
+
+    it("allows only one concurrent replay or dismiss operation", async () => {
+      const notificationQueue = await createQueue();
+      const deadLetter = await createDeadLetter();
+
+      const [replayResult, dismissResult] = await Promise.allSettled([
+        replayNotificationDeadLetter(String(deadLetter._id), notificationQueue),
+        dismissNotificationDeadLetter(String(deadLetter._id)),
+      ]);
+
+      const successfulOperations = [replayResult, dismissResult].filter(
+        (result) => result.status === "fulfilled",
+      );
+
+      const rejectedOperations = [replayResult, dismissResult].filter(
+        (result) => result.status === "rejected",
+      );
+
+      // Exactly one operation must win.
+      expect(successfulOperations).toHaveLength(1);
+      expect(rejectedOperations).toHaveLength(1);
+
+      const stored = await NotificationDeadLetterModel.findById(
+        deadLetter._id,
+      ).lean();
+
+      expect(stored).toBeDefined();
+      expect(["replayed", "dismissed"]).toContain(stored?.status);
+
+      // Only the winning operation may write an audit entry.
+      expect(stored?.auditHistory).toHaveLength(1);
+
+      if (stored?.status === "replayed") {
+        expect(replayResult.status).toBe("fulfilled");
+        expect(dismissResult.status).toBe("rejected");
+
+        if (dismissResult.status === "rejected") {
+          expect(dismissResult.reason).toBeInstanceOf(
+            NotificationDeadLetterDismissError,
+          );
+
+          expect(dismissResult.reason.code).toBe("DEAD_LETTER_NOT_DISMISSIBLE");
+        }
+
+        expect(stored.auditHistory[0]?.action).toBe("replayed");
+        expect(stored.replayCount).toBe(1);
+
+        if (replayResult.status === "fulfilled") {
+          const replayedJob = await notificationQueue.getJob(
+            replayResult.value.replayedJobId,
+          );
+
+          expect(replayedJob).toBeDefined();
+          expect(replayedJob?.data.notificationId).toBe(
+            deadLetter.notificationId,
+          );
+        }
+      } else {
+        expect(stored?.status).toBe("dismissed");
+        expect(dismissResult.status).toBe("fulfilled");
+        expect(replayResult.status).toBe("rejected");
+
+        expect(stored?.auditHistory[0]?.action).toBe("dismissed");
+        expect(stored?.dismissedAt).toBeInstanceOf(Date);
+
+        if (replayResult.status === "rejected") {
+          expect(replayResult.reason).toBeInstanceOf(
+            NotificationDeadLetterReplayError,
+          );
+
+          expect([
+            "DEAD_LETTER_NOT_REPLAYABLE",
+            "DEAD_LETTER_REPLAY_IN_PROGRESS",
+          ]).toContain(replayResult.reason.code);
+        }
+
+        expect(stored?.replayCount).toBe(0);
+
+        const jobs = await notificationQueue.getJobs([
+          "waiting",
+          "active",
+          "completed",
+          "failed",
+          "delayed",
+        ]);
+
+        expect(
+          jobs.filter(
+            (job) => job.data.notificationId === deadLetter.notificationId,
+          ),
+        ).toHaveLength(0);
+      }
     });
 
     it("recovers an expired replay lease using the existing job ID", async () => {
