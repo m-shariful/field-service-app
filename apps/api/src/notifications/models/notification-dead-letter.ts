@@ -1,6 +1,10 @@
 import { Schema, model } from "mongoose";
 
-export type NotificationDeadLetterStatus = "open" | "replayed" | "dismissed";
+export type NotificationDeadLetterStatus =
+  | "open"
+  | "replaying"
+  | "replayed"
+  | "dismissed";
 
 export interface NotificationDeadLetter {
   jobId: string;
@@ -16,6 +20,10 @@ export interface NotificationDeadLetter {
   status: NotificationDeadLetterStatus;
 
   replayCount: number;
+
+  replayLeaseToken?: string | null;
+  replayLeaseExpiresAt?: Date | null;
+
   lastReplayedAt?: Date | null;
   replayedJobId?: string | null;
   dismissedAt?: Date | null;
@@ -76,7 +84,7 @@ const notificationDeadLetterSchema = new Schema<NotificationDeadLetter>(
 
     status: {
       type: String,
-      enum: ["open", "replayed", "dismissed"],
+      enum: ["open", "replaying", "replayed", "dismissed"],
       default: "open",
       required: true,
     },
@@ -86,6 +94,17 @@ const notificationDeadLetterSchema = new Schema<NotificationDeadLetter>(
       default: 0,
       min: 0,
       required: true,
+    },
+
+    replayLeaseToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    replayLeaseExpiresAt: {
+      type: Date,
+      default: null,
     },
 
     lastReplayedAt: {
