@@ -14,6 +14,7 @@ import {
 } from "../services/notification-dead-letter-replay.service";
 
 import type { Queue } from "bullmq";
+import { isValidObjectId } from "mongoose";
 import type { AuthenticatedRequest } from "../../types/auth";
 import type { NotificationDeadLetterStatus } from "../models/notification-dead-letter";
 import { listNotificationDeadLetters } from "../services/notification-dead-letter-list.service";
@@ -38,6 +39,15 @@ function getQueryString(
   const value = query[key];
 
   return typeof value === "string" ? value : undefined;
+}
+
+function hasNonStringQueryValue(
+  query: Request["query"],
+  keys: string[],
+): boolean {
+  return keys.some(
+    (key) => query[key] !== undefined && typeof query[key] !== "string",
+  );
 }
 
 export async function getNotificationQueueStatisticsController(
@@ -66,6 +76,17 @@ export async function listNotificationDeadLettersController(
   req: AuthenticatedRequest,
   res: Response,
 ) {
+  if (
+    hasNonStringQueryValue(req.query, ["page", "limit", "status", "from", "to"])
+  ) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "Query parameters must be provided only once as strings",
+      400,
+    );
+  }
+
   const pageValue = getQueryString(req.query, "page");
   const limitValue = getQueryString(req.query, "limit");
   const statusValue = getQueryString(req.query, "status");
@@ -157,24 +178,28 @@ export async function replayNotificationDeadLetterController(
       >
     | undefined;
 
-  if (!queue) {
-    return sendError(
-      res,
-      "NOTIFICATION_QUEUE_UNAVAILABLE",
-      "Notification queue is unavailable",
-      503,
-    );
-  }
-
   try {
     const deadLetterId = req.params.id;
 
-    if (typeof deadLetterId !== "string" || !deadLetterId.trim()) {
+    if (
+      typeof deadLetterId !== "string" ||
+      !deadLetterId.trim() ||
+      !isValidObjectId(deadLetterId)
+    ) {
       return sendError(
         res,
         "INVALID_DEAD_LETTER_ID",
         "A valid dead-letter ID is required",
         400,
+      );
+    }
+
+    if (!queue) {
+      return sendError(
+        res,
+        "NOTIFICATION_QUEUE_UNAVAILABLE",
+        "Notification queue is unavailable",
+        503,
       );
     }
 
@@ -217,7 +242,11 @@ export async function dismissNotificationDeadLetterController(
   try {
     const deadLetterId = req.params.id;
 
-    if (typeof deadLetterId !== "string" || !deadLetterId.trim()) {
+    if (
+      typeof deadLetterId !== "string" ||
+      !deadLetterId.trim() ||
+      !isValidObjectId(deadLetterId)
+    ) {
       return sendError(
         res,
         "INVALID_DEAD_LETTER_ID",

@@ -141,6 +141,144 @@ describe("Admin Notification API", () => {
     });
   });
 
+  describe("GET /api/admin/notifications/dead-letters", () => {
+    it("returns paginated dead-letter records for admins", async () => {
+      const { token } = await createTestUser("admin");
+
+      const baseDate = new Date("2026-11-01T00:00:00.000Z");
+
+      await NotificationDeadLetterModel.create([
+        {
+          jobId: "pagination-1",
+          queueName: "notifications",
+          jobName: "notification.deliver",
+          notificationId: "notification-1",
+          attemptsMade: 5,
+          maxAttempts: 5,
+          failedReason: "Failure 1",
+          failedAt: new Date(baseDate.getTime() + 1_000),
+          status: "open",
+        },
+        {
+          jobId: "pagination-2",
+          queueName: "notifications",
+          jobName: "notification.deliver",
+          notificationId: "notification-2",
+          attemptsMade: 5,
+          maxAttempts: 5,
+          failedReason: "Failure 2",
+          failedAt: new Date(baseDate.getTime() + 2_000),
+          status: "dismissed",
+        },
+        {
+          jobId: "pagination-3",
+          queueName: "notifications",
+          jobName: "notification.deliver",
+          notificationId: "notification-3",
+          attemptsMade: 5,
+          maxAttempts: 5,
+          failedReason: "Failure 3",
+          failedAt: new Date(baseDate.getTime() + 3_000),
+          status: "open",
+        },
+      ]);
+
+      const response = await request(app)
+        .get("/api/admin/notifications/dead-letters?page=1&limit=2")
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(200);
+      expect(response.body.data.items).toHaveLength(2);
+
+      expect(response.body.data.pagination).toEqual({
+        page: 1,
+        limit: 2,
+        total: 3,
+        totalPages: 2,
+        hasNextPage: true,
+        hasPreviousPage: false,
+      });
+
+      expect(response.body.data.items[0].jobId).toBe("pagination-3");
+      expect(response.body.data.items[1].jobId).toBe("pagination-2");
+    });
+
+    it("filters dead-letter records by status", async () => {
+      const { token } = await createTestUser("admin");
+
+      await NotificationDeadLetterModel.create([
+        {
+          jobId: "status-filter-1",
+          queueName: "notifications",
+          jobName: "notification.deliver",
+          notificationId: "notification-1",
+          attemptsMade: 5,
+          maxAttempts: 5,
+          failedReason: "Failure",
+          failedAt: new Date(),
+          status: "open",
+        },
+        {
+          jobId: "status-filter-2",
+          queueName: "notifications",
+          jobName: "notification.deliver",
+          notificationId: "notification-2",
+          attemptsMade: 5,
+          maxAttempts: 5,
+          failedReason: "Failure",
+          failedAt: new Date(),
+          status: "dismissed",
+        },
+      ]);
+
+      const response = await request(app)
+        .get("/api/admin/notifications/dead-letters?status=open")
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(200);
+      expect(response.body.data.items).toHaveLength(1);
+      expect(response.body.data.items[0].jobId).toBe("status-filter-1");
+      expect(response.body.data.pagination.total).toBe(1);
+    });
+
+    it("rejects a reversed date range", async () => {
+      const { token } = await createTestUser("admin");
+
+      const response = await request(app)
+        .get(
+          "/api/admin/notifications/dead-letters?from=2026-12-02T00:00:00.000Z&to=2026-12-01T00:00:00.000Z",
+        )
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("INVALID_DATE_RANGE");
+    });
+
+    it.each([
+      ["zero page", "?page=0"],
+      ["negative page", "?page=-1"],
+      ["zero limit", "?limit=0"],
+      ["excessive limit", "?limit=101"],
+      ["invalid status", "?status=unknown"],
+      ["invalid from date", "?from=not-a-date"],
+      ["invalid to date", "?to=not-a-date"],
+      // [
+      //   "reversed date range",
+      //   "?from=2026-12-02T00:00:00.000Z&to=2026-12-01T00:00:00.000Z",
+      // ],
+      ["repeated page parameter", "?page=1&page=2"],
+    ])("rejects %s", async (_description, query) => {
+      const { token } = await createTestUser("admin");
+
+      const response = await request(app)
+        .get(`/api/admin/notifications/dead-letters${query}`)
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("INVALID_QUERY_PARAMETER");
+    });
+  });
+
   describe("POST /api/admin/notifications/dead-letters/:id/replay", () => {
     it("replays an open dead-letter record for admins", async () => {
       const { user, token } = await createTestUser("admin");
@@ -197,6 +335,17 @@ describe("Admin Notification API", () => {
 
       expect(response.status).toBe(403);
       expect(response.body.error.code).toBe("FORBIDDEN");
+    });
+
+    it("rejects an invalid MongoDB ID", async () => {
+      const { token } = await createTestUser("admin");
+
+      const response = await request(app)
+        .post("/api/admin/notifications/dead-letters/invalid-id/replay")
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("INVALID_DEAD_LETTER_ID");
     });
   });
 
@@ -275,6 +424,17 @@ describe("Admin Notification API", () => {
 
       expect(response.status).toBe(404);
       expect(response.body.error.code).toBe("DEAD_LETTER_NOT_FOUND");
+    });
+
+    it("rejects an invalid MongoDB ID", async () => {
+      const { token } = await createTestUser("admin");
+
+      const response = await request(app)
+        .post("/api/admin/notifications/dead-letters/invalid-id/dismiss")
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("INVALID_DEAD_LETTER_ID");
     });
   });
 });
