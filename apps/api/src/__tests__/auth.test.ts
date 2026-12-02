@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import request from "supertest";
 import app from "../app";
@@ -12,6 +12,16 @@ process.env.REFRESH_TOKEN_IDLE_DAYS = "7";
 process.env.REFRESH_TOKEN_ABSOLUTE_DAYS = "30";
 process.env.GOOGLE_CLIENT_ID =
   process.env.GOOGLE_CLIENT_ID || "test-google-client-id";
+
+const googleMocks = vi.hoisted(() => ({
+  verifyIdToken: vi.fn(),
+}));
+
+vi.mock("google-auth-library", () => ({
+  OAuth2Client: class {
+    verifyIdToken = googleMocks.verifyIdToken;
+  },
+}));
 
 describe("POST /api/auth/register", () => {
   it("registers a new user and creates a session", async () => {
@@ -366,6 +376,10 @@ describe("POST /api/auth/logout", () => {
 
 describe("POST /api/auth/google", () => {
   it("rejects an invalid Google ID token", async () => {
+    googleMocks.verifyIdToken.mockRejectedValueOnce(
+      new Error("Invalid Google ID token"),
+    );
+
     const response = await request(app).post("/api/auth/google").send({
       idToken: "invalid",
     });
@@ -373,5 +387,10 @@ describe("POST /api/auth/google", () => {
     expect(response.status).toBe(401);
 
     expect(response.body.error.code).toBe("INVALID_GOOGLE_TOKEN");
+
+    expect(googleMocks.verifyIdToken).toHaveBeenCalledWith({
+      idToken: "invalid",
+      audience: "test-google-client-id",
+    });
   });
 });

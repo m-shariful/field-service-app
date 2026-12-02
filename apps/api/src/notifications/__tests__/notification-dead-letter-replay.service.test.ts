@@ -106,6 +106,51 @@ describe("replayNotificationDeadLetter", () => {
     });
   });
 
+  it("records the admin audit event atomically when replay is finalized", async () => {
+    const actorId = "admin-123";
+
+    await replayNotificationDeadLetter(
+      "dead-letter-1",
+      createQueue() as never,
+      {
+        now: () => now,
+        actorId,
+      },
+    );
+
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledTimes(2);
+
+    expect(mocks.findOneAndUpdate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        _id: "dead-letter-1",
+        status: "replaying",
+        replayLeaseToken: expect.any(String),
+      }),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          status: "replayed",
+          replayCount: 1,
+          lastReplayedAt: now,
+        }),
+        $push: {
+          auditHistory: {
+            action: "replayed",
+            actorId,
+            performedAt: now,
+          },
+        },
+        $unset: {
+          replayLeaseToken: 1,
+          replayLeaseExpiresAt: 1,
+        },
+      }),
+      {
+        returnDocument: "after",
+      },
+    );
+  });
+
   it("retries an existing failed BullMQ job instead of adding a duplicate", async () => {
     const retry = vi.fn().mockResolvedValue(undefined);
 
