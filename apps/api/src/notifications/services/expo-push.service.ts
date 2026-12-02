@@ -12,6 +12,7 @@ import type { DeviceToken } from "../models/device-token";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const MAX_BATCH_SIZE = 100;
+const EXPO_PUSH_TIMEOUT_MS = 15_000;
 
 interface ExpoPushTicket {
   status: "ok" | "error";
@@ -58,8 +59,16 @@ function getTicketErrorMessage(ticket: ExpoPushTicket): string {
 
 async function sendExpoBatch(
   messages: ExpoPushMessage[],
+  signal: AbortSignal,
 ): Promise<ExpoPushTicket[]> {
+  signal.throwIfAborted();
+
   const accessToken = getExpoAccessToken();
+
+  const requestSignal = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(EXPO_PUSH_TIMEOUT_MS),
+  ]);
 
   const response = await fetch(EXPO_PUSH_URL, {
     method: "POST",
@@ -70,11 +79,15 @@ async function sendExpoBatch(
       ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     },
     body: JSON.stringify(messages),
-    signal: AbortSignal.timeout(15_000),
+    signal: requestSignal,
   });
+
+  signal.throwIfAborted();
 
   if (!response.ok) {
     const responseBody = await response.text().catch(() => "");
+
+    signal.throwIfAborted();
 
     if (response.status === 429 || response.status >= 500) {
       throw new Error(
@@ -91,9 +104,15 @@ async function sendExpoBatch(
 
   try {
     payload = (await response.json()) as ExpoPushResponse;
-  } catch {
-    throw new Error("EXPO_PUSH_INVALID_JSON_RESPONSE");
+  } catch (error) {
+    signal.throwIfAborted();
+
+    throw new Error("EXPO_PUSH_INVALID_JSON_RESPONSE", {
+      cause: error,
+    });
   }
+
+  signal.throwIfAborted();
 
   if (payload.errors?.length) {
     const firstError = payload.errors[0];
@@ -122,13 +141,19 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
   notification,
   context,
 ) => {
+  context.signal.throwIfAborted();
+
   const devices = await getEnabledDeviceTokens(notification.userId);
+
+  context.signal.throwIfAborted();
 
   const alreadyAccepted = new Set(context.acceptedDeviceTokens);
 
   const validDevices: DeviceToken[] = [];
 
   for (const device of devices) {
+    context.signal.throwIfAborted();
+
     if (!isExpoPushToken(device.token)) {
       await deactivateDeviceToken(notification.userId, device.token);
       continue;
@@ -152,6 +177,8 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
   const transientErrors: string[] = [];
 
   for (let offset = 0; offset < validDevices.length; offset += MAX_BATCH_SIZE) {
+    context.signal.throwIfAborted();
+
     const batch = validDevices.slice(offset, offset + MAX_BATCH_SIZE);
 
     const messages: ExpoPushMessage[] = batch.map((device) => ({
@@ -169,7 +196,9 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
       },
     }));
 
-    const tickets = await sendExpoBatch(messages);
+    const tickets = await sendExpoBatch(messages, context.signal);
+
+    context.signal.throwIfAborted();
 
     const acceptedBatch: Array<{
       ticketId: string;
@@ -178,6 +207,8 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
     }> = [];
 
     for (let index = 0; index < tickets.length; index += 1) {
+      context.signal.throwIfAborted();
+
       const ticket = tickets[index];
       const device = batch[index];
 
@@ -217,11 +248,15 @@ export const deliverExpoPushNotification: NotificationDeliveryHandler = async (
       transientErrors.push(`${errorCode}: ${errorMessage}`);
     }
 
+    context.signal.throwIfAborted();
+
     // Persist this batch before sending the next one.
     if (acceptedBatch.length > 0) {
       await context.checkpoint(acceptedBatch);
     }
   }
+
+  context.signal.throwIfAborted();
 
   if (transientErrors.length > 0) {
     // Previously accepted batches remain checkpointed.

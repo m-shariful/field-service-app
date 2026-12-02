@@ -212,6 +212,147 @@ describe("notification delivery lifecycle", () => {
     expect(deliver).toHaveBeenCalledOnce();
   });
 
+  it("renews the processing lease while delivery is still running", async () => {
+    const notification = await createQueuedNotification();
+
+    let releaseDelivery!: () => void;
+
+    const deliver = vi.fn(
+      (_notification, _context) =>
+        new Promise<{
+          status: "accepted";
+          providerTicketIds: string[];
+        }>((resolve) => {
+          releaseDelivery = () =>
+            resolve({
+              status: "accepted",
+              providerTicketIds: ["ticket-heartbeat"],
+            });
+        }),
+    );
+
+    const firstWorker = processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+      {
+        leaseDurationMs: 1_500,
+        heartbeatIntervalMs: 200,
+      },
+    );
+
+    try {
+      await vi.waitFor(async () => {
+        expect(deliver).toHaveBeenCalledOnce();
+        expect(releaseDelivery).toBeTypeOf("function");
+      });
+
+      const initial = await NotificationModel.findOne({
+        id: notification.id,
+      })
+        .select("+processingLeaseExpiresAt")
+        .lean();
+
+      const initialExpiry = initial?.processingLeaseExpiresAt?.getTime();
+
+      expect(initialExpiry).toBeDefined();
+
+      // Keep delivery running beyond the original lease duration.
+      await new Promise((resolve) => setTimeout(resolve, 1_800));
+
+      const renewed = await NotificationModel.findOne({
+        id: notification.id,
+      })
+        .select("+deliveryStatus +processingLeaseExpiresAt")
+        .lean();
+
+      expect(renewed?.deliveryStatus).toBe("processing");
+      expect(renewed?.processingLeaseExpiresAt?.getTime()).toBeGreaterThan(
+        initialExpiry!,
+      );
+      expect(renewed?.processingLeaseExpiresAt?.getTime()).toBeGreaterThan(
+        Date.now(),
+      );
+
+      await expect(
+        processNotificationDelivery(notification.id, job, deliver),
+      ).rejects.toBeInstanceOf(NotificationProcessingInProgressError);
+    } finally {
+      releaseDelivery?.();
+      await firstWorker;
+    }
+  });
+
+  it("aborts delivery when another worker takes over the processing lease", async () => {
+    const notification = await createQueuedNotification();
+
+    let deliveryStarted!: () => void;
+
+    const started = new Promise<void>((resolve) => {
+      deliveryStarted = resolve;
+    });
+
+    const deliver = vi.fn(
+      (_notification, context) =>
+        new Promise<{
+          status: "accepted";
+          providerTicketIds: string[];
+        }>((_resolve, reject) => {
+          deliveryStarted();
+
+          context.signal.addEventListener(
+            "abort",
+            () => {
+              reject(context.signal.reason);
+            },
+            { once: true },
+          );
+        }),
+    );
+
+    const firstWorker = processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+      {
+        leaseDurationMs: 2_000,
+        heartbeatIntervalMs: 200,
+      },
+    );
+
+    await started;
+
+    // Simulate another worker taking ownership of the notification.
+    await NotificationModel.updateOne(
+      {
+        id: notification.id,
+      },
+      {
+        $set: {
+          processingLeaseToken: "replacement-worker-token",
+          processingLeaseExpiresAt: new Date(Date.now() + 30_000),
+        },
+      },
+    );
+
+    await expect(firstWorker).rejects.toThrow(
+      "NOTIFICATION_PROCESSING_LEASE_LOST",
+    );
+
+    const stored = await NotificationModel.findOne({
+      id: notification.id,
+    })
+      .select("+deliveryStatus +processingLeaseToken +processingLeaseExpiresAt")
+      .lean();
+
+    // The old worker must not release or overwrite the replacement lease.
+    expect(stored?.deliveryStatus).toBe("processing");
+    expect(stored?.processingLeaseToken).toBe("replacement-worker-token");
+    expect(stored?.processingLeaseExpiresAt?.getTime()).toBeGreaterThan(
+      Date.now(),
+    );
+  });
+
   it("recovers an expired processing lease", async () => {
     const notification = await createQueuedNotification();
 

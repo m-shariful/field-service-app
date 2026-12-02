@@ -31,10 +31,12 @@ const devices = Array.from({ length: 101 }, (_, index) => ({
 function createContext(
   acceptedDeviceTokens: string[] = [],
   checkpoint = vi.fn().mockResolvedValue(undefined),
+  signal: AbortSignal = new AbortController().signal,
 ): NotificationDeliveryContext {
   return {
     acceptedDeviceTokens,
     checkpoint,
+    signal,
   };
 }
 
@@ -113,5 +115,23 @@ describe("Expo push batch retry", () => {
 
     expect(retryContext.checkpoint).toHaveBeenCalledOnce();
     expect(persistedTickets).toHaveLength(101);
+  });
+
+  it("does not send a request when the processing lease is already aborted", async () => {
+    const controller = new AbortController();
+
+    controller.abort(new Error("NOTIFICATION_PROCESSING_LEASE_LOST"));
+
+    const fetchMock = vi.fn();
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const context = createContext([], undefined, controller.signal);
+
+    await expect(
+      deliverExpoPushNotification(notification, context),
+    ).rejects.toThrow("NOTIFICATION_PROCESSING_LEASE_LOST");
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

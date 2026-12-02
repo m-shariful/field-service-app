@@ -10,6 +10,8 @@ import {
 
 const PROCESSING_LEASE_DURATION_MS = 45_000;
 
+const DEFAULT_HEARTBEAT_INTERVAL_RATIO = 3;
+
 const TERMINAL_STATUSES: NotificationDeliveryStatus[] = [
   "accepted",
   "delivered",
@@ -35,6 +37,9 @@ export interface NotificationDeliveryContext {
   /** Device tokens already accepted by Expo in an earlier attempt. */
   acceptedDeviceTokens: string[];
 
+  /** Aborted when this worker loses its processing lease. */
+  signal: AbortSignal;
+
   /**
    * Persist a successful batch immediately.
    * The write is conditional on the current worker lease.
@@ -58,6 +63,7 @@ export interface NotificationJobAttempt {
 export interface ProcessNotificationOptions {
   now?: () => Date;
   leaseDurationMs?: number;
+  heartbeatIntervalMs?: number;
 }
 
 export class NotificationProcessingInProgressError extends Error {
@@ -166,13 +172,15 @@ async function releaseClaim(
   notificationId: string,
   leaseToken: string,
   status: "queued" | "failed",
-  errorMessage?: string,
+  errorMessage: string | undefined,
+  now: () => Date,
 ): Promise<void> {
-  await NotificationModel.updateOne(
+  const result = await NotificationModel.updateOne(
     {
       id: notificationId,
       processingLeaseToken: leaseToken,
       deliveryStatus: "processing",
+      processingLeaseExpiresAt: { $gt: now() },
     },
     {
       $set: {
@@ -185,6 +193,91 @@ async function releaseClaim(
       },
     },
   );
+
+  if (result.matchedCount !== 1) {
+    throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
+  }
+}
+
+interface ProcessingLeaseHeartbeat {
+  signal: AbortSignal;
+  stop: () => Promise<void>;
+}
+
+function startProcessingLeaseHeartbeat(
+  notificationId: string,
+  leaseToken: string,
+  leaseDurationMs: number,
+  heartbeatIntervalMs: number,
+  now: () => Date,
+): ProcessingLeaseHeartbeat {
+  const controller = new AbortController();
+
+  let stopped = false;
+  let renewalInFlight: Promise<void> | null = null;
+
+  const renew = async (): Promise<void> => {
+    if (stopped || controller.signal.aborted) {
+      return;
+    }
+
+    try {
+      const currentTime = now();
+
+      const result = await NotificationModel.updateOne(
+        {
+          id: notificationId,
+          processingLeaseToken: leaseToken,
+          deliveryStatus: "processing",
+          processingLeaseExpiresAt: { $gt: currentTime },
+        },
+        {
+          $set: {
+            processingLeaseExpiresAt: new Date(
+              currentTime.getTime() + leaseDurationMs,
+            ),
+          },
+        },
+      );
+
+      if (result.matchedCount !== 1) {
+        controller.abort(new Error("NOTIFICATION_PROCESSING_LEASE_LOST"));
+      }
+    } catch {
+      controller.abort(
+        new Error("NOTIFICATION_PROCESSING_LEASE_RENEWAL_FAILED"),
+      );
+    }
+  };
+
+  const timer = setInterval(() => {
+    if (stopped || controller.signal.aborted || renewalInFlight) {
+      return;
+    }
+
+    renewalInFlight = renew().finally(() => {
+      renewalInFlight = null;
+    });
+  }, heartbeatIntervalMs);
+
+  return {
+    signal: controller.signal,
+
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+
+      if (renewalInFlight) {
+        await renewalInFlight;
+      }
+    },
+  };
+}
+
+function getLeaseAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
 }
 
 export async function processNotificationDelivery(
@@ -194,11 +287,24 @@ export async function processNotificationDelivery(
   options: ProcessNotificationOptions = {},
 ): Promise<"accepted" | "skipped" | "failed" | "already_processed"> {
   const now = options.now ?? (() => new Date());
+
   const leaseDurationMs =
     options.leaseDurationMs ?? PROCESSING_LEASE_DURATION_MS;
 
   if (!Number.isInteger(leaseDurationMs) || leaseDurationMs < 1_000) {
     throw new Error("INVALID_PROCESSING_LEASE_DURATION");
+  }
+
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs ??
+    Math.floor(leaseDurationMs / DEFAULT_HEARTBEAT_INTERVAL_RATIO);
+
+  if (
+    !Number.isInteger(heartbeatIntervalMs) ||
+    heartbeatIntervalMs < 100 ||
+    heartbeatIntervalMs >= leaseDurationMs
+  ) {
+    throw new Error("INVALID_PROCESSING_HEARTBEAT_INTERVAL");
   }
 
   const notification = await claimNotification(
@@ -229,43 +335,60 @@ export async function processNotificationDelivery(
     ),
   ];
 
-  const context: NotificationDeliveryContext = {
-    acceptedDeviceTokens,
-
-    checkpoint: async (tickets) => {
-      if (tickets.length === 0) {
-        return;
-      }
-
-      const ticketIds = tickets.map((ticket) => ticket.ticketId);
-
-      const update = await NotificationModel.updateOne(
-        {
-          id: notificationId,
-          processingLeaseToken: leaseToken,
-          deliveryStatus: "processing",
-        },
-        {
-          $addToSet: {
-            providerTickets: { $each: tickets },
-            providerTicketIds: { $each: ticketIds },
-          },
-        },
-      );
-
-      if (update.matchedCount !== 1) {
-        throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
-      }
-
-      for (const ticket of tickets) {
-        if (!acceptedDeviceTokens.includes(ticket.deviceToken)) {
-          acceptedDeviceTokens.push(ticket.deviceToken);
-        }
-      }
-    },
-  };
+  const heartbeat = startProcessingLeaseHeartbeat(
+    notificationId,
+    leaseToken,
+    leaseDurationMs,
+    heartbeatIntervalMs,
+    now,
+  );
 
   try {
+    const context: NotificationDeliveryContext = {
+      acceptedDeviceTokens,
+
+      signal: heartbeat.signal,
+
+      checkpoint: async (tickets) => {
+        if (heartbeat.signal.aborted) {
+          throw getLeaseAbortError(heartbeat.signal);
+        }
+
+        if (tickets.length === 0) {
+          return;
+        }
+
+        const ticketIds = tickets.map((ticket) => ticket.ticketId);
+
+        const update = await NotificationModel.updateOne(
+          {
+            id: notificationId,
+            processingLeaseToken: leaseToken,
+            deliveryStatus: "processing",
+            processingLeaseExpiresAt: {
+              $gt: now(),
+            },
+          },
+          {
+            $addToSet: {
+              providerTickets: { $each: tickets },
+              providerTicketIds: { $each: ticketIds },
+            },
+          },
+        );
+
+        if (update.matchedCount !== 1) {
+          throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
+        }
+
+        for (const ticket of tickets) {
+          if (!acceptedDeviceTokens.includes(ticket.deviceToken)) {
+            acceptedDeviceTokens.push(ticket.deviceToken);
+          }
+        }
+      },
+    };
+
     // A reminder is valid only while its job remains scheduled
     // for the exact date/time that generated this notification.
     if (notification.type === "JOB_REMINDER") {
@@ -280,6 +403,10 @@ export async function processNotificationDelivery(
             .lean()
         : null;
 
+      if (heartbeat.signal.aborted) {
+        throw getLeaseAbortError(heartbeat.signal);
+      }
+
       const isStillEligible =
         currentJob !== null &&
         currentJob.status === "scheduled" &&
@@ -293,6 +420,9 @@ export async function processNotificationDelivery(
             id: notificationId,
             processingLeaseToken: leaseToken,
             deliveryStatus: "processing",
+            processingLeaseExpiresAt: {
+              $gt: now(),
+            },
           },
           {
             $set: {
@@ -306,7 +436,7 @@ export async function processNotificationDelivery(
           },
         );
 
-        if (skipped.modifiedCount !== 1) {
+        if (skipped.matchedCount !== 1) {
           throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
         }
 
@@ -314,7 +444,15 @@ export async function processNotificationDelivery(
       }
     }
 
+    if (heartbeat.signal.aborted) {
+      throw getLeaseAbortError(heartbeat.signal);
+    }
+
     const result = await deliver(notification, context);
+
+    if (heartbeat.signal.aborted) {
+      throw getLeaseAbortError(heartbeat.signal);
+    }
 
     const update: Record<string, unknown> = {
       $set: {
@@ -347,16 +485,25 @@ export async function processNotificationDelivery(
         id: notificationId,
         processingLeaseToken: leaseToken,
         deliveryStatus: "processing",
+        processingLeaseExpiresAt: {
+          $gt: now(),
+        },
       },
       update,
     );
 
-    if (saved.modifiedCount !== 1) {
+    if (saved.matchedCount !== 1) {
       throw new Error("NOTIFICATION_PROCESSING_LEASE_LOST");
     }
 
     return result.status;
   } catch (error) {
+    // A worker that has lost its lease must not release or modify
+    // a notification that may now belong to another worker.
+    if (heartbeat.signal.aborted) {
+      throw getLeaseAbortError(heartbeat.signal);
+    }
+
     const message =
       error instanceof Error ? error.message : "UNKNOWN_DELIVERY_ERROR";
 
@@ -369,6 +516,7 @@ export async function processNotificationDelivery(
       leaseToken,
       failed ? "failed" : "queued",
       message,
+      now,
     );
 
     if (failed) {
@@ -376,5 +524,7 @@ export async function processNotificationDelivery(
     }
 
     throw error;
+  } finally {
+    await heartbeat.stop();
   }
 }
