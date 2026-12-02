@@ -6,6 +6,12 @@ export type NotificationDeadLetterStatus =
   | "replayed"
   | "dismissed";
 
+export interface NotificationDeadLetterAuditEntry {
+  action: "replayed" | "dismissed";
+  actorId: string;
+  performedAt: Date;
+}
+
 export interface NotificationDeadLetter {
   jobId: string;
   queueName: string;
@@ -27,6 +33,8 @@ export interface NotificationDeadLetter {
   lastReplayedAt?: Date | null;
   replayedJobId?: string | null;
   dismissedAt?: Date | null;
+
+  auditHistory: NotificationDeadLetterAuditEntry[];
 
   createdAt: Date;
   updatedAt: Date;
@@ -120,6 +128,28 @@ const notificationDeadLetterSchema = new Schema<NotificationDeadLetter>(
     dismissedAt: {
       type: Date,
       default: null,
+    },
+
+    auditHistory: {
+      type: [
+        {
+          _id: false,
+          action: {
+            type: String,
+            enum: ["replayed", "dismissed"],
+            required: true,
+          },
+          actorId: {
+            type: String,
+            required: true,
+          },
+          performedAt: {
+            type: Date,
+            required: true,
+          },
+        },
+      ],
+      default: [],
     },
   },
   {

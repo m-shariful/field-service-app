@@ -51,7 +51,7 @@ export async function listNotificationDeadLetters(
   const [items, total] = await Promise.all([
     NotificationDeadLetterModel.find(filter)
       .select(
-        "jobId queueName jobName notificationId attemptsMade maxAttempts failedReason failedAt status replayCount lastReplayedAt replayedJobId dismissedAt createdAt updatedAt",
+        "jobId queueName jobName notificationId attemptsMade maxAttempts failedReason failedAt status replayCount lastReplayedAt replayedJobId dismissedAt auditHistory createdAt updatedAt",
       )
       .sort({ failedAt: -1, _id: -1 })
       .skip(skip)

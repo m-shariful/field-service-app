@@ -31,6 +31,7 @@ export class NotificationDeadLetterReplayError extends Error {
 export interface ReplayNotificationDeadLetterOptions {
   now?: () => Date;
   leaseDurationMs?: number;
+  actorId?: string;
 }
 
 export interface ReplayNotificationDeadLetterResult {
@@ -46,6 +47,7 @@ export async function replayNotificationDeadLetter(
 ): Promise<ReplayNotificationDeadLetterResult> {
   const getNow = options.now ?? (() => new Date());
   const leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+  const actorId = options.actorId ?? "system";
 
   if (!Number.isInteger(leaseDurationMs) || leaseDurationMs < 1_000) {
     throw new Error("INVALID_REPLAY_LEASE_DURATION");
@@ -146,6 +148,8 @@ export async function replayNotificationDeadLetter(
       );
     }
 
+    const replayedAt = getNow();
+
     const completed = await NotificationDeadLetterModel.findOneAndUpdate(
       {
         _id: claimed._id,
@@ -156,8 +160,15 @@ export async function replayNotificationDeadLetter(
         $set: {
           status: "replayed",
           replayCount: nextReplayCount,
-          lastReplayedAt: getNow(),
+          lastReplayedAt: replayedAt,
           replayedJobId,
+        },
+        $push: {
+          auditHistory: {
+            action: "replayed",
+            actorId,
+            performedAt: replayedAt,
+          },
         },
         $unset: {
           replayLeaseToken: 1,

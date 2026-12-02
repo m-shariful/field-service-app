@@ -13,6 +13,7 @@ export class NotificationDeadLetterDismissError extends Error {
 
 export interface DismissNotificationDeadLetterOptions {
   now?: () => Date;
+  actorId?: string;
 }
 
 export interface DismissNotificationDeadLetterResult {
@@ -26,6 +27,7 @@ export async function dismissNotificationDeadLetter(
   options: DismissNotificationDeadLetterOptions = {},
 ): Promise<DismissNotificationDeadLetterResult> {
   const now = (options.now ?? (() => new Date()))();
+  const actorId = options.actorId ?? "system";
 
   const dismissed = await NotificationDeadLetterModel.findOneAndUpdate(
     {
@@ -36,6 +38,13 @@ export async function dismissNotificationDeadLetter(
       $set: {
         status: "dismissed",
         dismissedAt: now,
+      },
+      $push: {
+        auditHistory: {
+          action: "dismissed",
+          actorId,
+          performedAt: now,
+        },
       },
     },
     {

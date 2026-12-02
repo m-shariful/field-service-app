@@ -143,7 +143,7 @@ describe("Admin Notification API", () => {
 
   describe("POST /api/admin/notifications/dead-letters/:id/replay", () => {
     it("replays an open dead-letter record for admins", async () => {
-      const { token } = await createTestUser("admin");
+      const { user, token } = await createTestUser("admin");
 
       const deadLetter = await NotificationDeadLetterModel.create({
         jobId: "failed-replay-1",
@@ -177,6 +177,15 @@ describe("Admin Notification API", () => {
       const updated = await NotificationDeadLetterModel.findById(deadLetter.id);
 
       expect(updated?.status).toBe("replayed");
+
+      expect(updated?.auditHistory).toHaveLength(1);
+
+      expect(updated?.auditHistory[0]).toMatchObject({
+        action: "replayed",
+        actorId: user.id,
+      });
+
+      expect(updated?.auditHistory[0]?.performedAt).toBeInstanceOf(Date);
     });
 
     it("rejects non-admin users", async () => {
@@ -193,7 +202,7 @@ describe("Admin Notification API", () => {
 
   describe("POST /api/admin/notifications/dead-letters/:id/dismiss", () => {
     it("dismisses an open dead-letter record for admins", async () => {
-      const { token } = await createTestUser("admin");
+      const { user, token } = await createTestUser("admin");
 
       const deadLetter = await NotificationDeadLetterModel.create({
         jobId: "failed-dismiss-1",
@@ -221,6 +230,15 @@ describe("Admin Notification API", () => {
 
       expect(updated?.status).toBe("dismissed");
       expect(updated?.dismissedAt).toBeInstanceOf(Date);
+
+      expect(updated?.auditHistory).toHaveLength(1);
+
+      expect(updated?.auditHistory[0]).toMatchObject({
+        action: "dismissed",
+        actorId: user.id,
+      });
+
+      expect(updated?.auditHistory[0]?.performedAt).toBeInstanceOf(Date);
     });
 
     it("rejects dismissing a replayed record", async () => {

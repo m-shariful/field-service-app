@@ -178,7 +178,15 @@ export async function replayNotificationDeadLetterController(
       );
     }
 
-    const result = await replayNotificationDeadLetter(deadLetterId, queue);
+    const actorId = req.user?.id;
+
+    if (!actorId) {
+      return sendError(res, "UNAUTHORIZED", "Authentication is required", 401);
+    }
+
+    const result = await replayNotificationDeadLetter(deadLetterId, queue, {
+      actorId,
+    });
 
     return sendSuccess(res, result);
   } catch (error) {
@@ -218,7 +226,15 @@ export async function dismissNotificationDeadLetterController(
       );
     }
 
-    const result = await dismissNotificationDeadLetter(deadLetterId);
+    const actorId = req.user?.id;
+
+    if (!actorId) {
+      return sendError(res, "UNAUTHORIZED", "Authentication is required", 401);
+    }
+
+    const result = await dismissNotificationDeadLetter(deadLetterId, {
+      actorId,
+    });
 
     return sendSuccess(res, result);
   } catch (error) {
