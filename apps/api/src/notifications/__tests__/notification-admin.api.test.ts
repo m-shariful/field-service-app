@@ -140,4 +140,123 @@ describe("Admin Notification API", () => {
       expect(response.body.error.code).toBe("NOTIFICATION_QUEUE_UNAVAILABLE");
     });
   });
+
+  describe("POST /api/admin/notifications/dead-letters/:id/replay", () => {
+    it("replays an open dead-letter record for admins", async () => {
+      const { token } = await createTestUser("admin");
+
+      const deadLetter = await NotificationDeadLetterModel.create({
+        jobId: "failed-replay-1",
+        queueName: "notifications",
+        jobName: "notification.deliver",
+        notificationId: "notification-replay-1",
+        attemptsMade: 5,
+        maxAttempts: 5,
+        failedReason: "Delivery failed",
+        failedAt: new Date(),
+        status: "open",
+      });
+
+      app.locals.notificationQueue = {
+        add: vi.fn().mockResolvedValue({}),
+        getJob: vi.fn().mockResolvedValue(null),
+      };
+
+      const response = await request(app)
+        .post(`/api/admin/notifications/dead-letters/${deadLetter.id}/replay`)
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toMatchObject({
+        deadLetterId: deadLetter.id,
+        replayCount: 1,
+      });
+
+      expect(app.locals.notificationQueue.add).toHaveBeenCalledOnce();
+
+      const updated = await NotificationDeadLetterModel.findById(deadLetter.id);
+
+      expect(updated?.status).toBe("replayed");
+    });
+
+    it("rejects non-admin users", async () => {
+      const { token } = await createTestUser("user");
+
+      const response = await request(app)
+        .post("/api/admin/notifications/dead-letters/unknown/replay")
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe("FORBIDDEN");
+    });
+  });
+
+  describe("POST /api/admin/notifications/dead-letters/:id/dismiss", () => {
+    it("dismisses an open dead-letter record for admins", async () => {
+      const { token } = await createTestUser("admin");
+
+      const deadLetter = await NotificationDeadLetterModel.create({
+        jobId: "failed-dismiss-1",
+        queueName: "notifications",
+        jobName: "notification.deliver",
+        notificationId: "notification-dismiss-1",
+        attemptsMade: 5,
+        maxAttempts: 5,
+        failedReason: "Delivery failed",
+        failedAt: new Date(),
+        status: "open",
+      });
+
+      const response = await request(app)
+        .post(`/api/admin/notifications/dead-letters/${deadLetter.id}/dismiss`)
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toMatchObject({
+        deadLetterId: deadLetter.id,
+        status: "dismissed",
+      });
+
+      const updated = await NotificationDeadLetterModel.findById(deadLetter.id);
+
+      expect(updated?.status).toBe("dismissed");
+      expect(updated?.dismissedAt).toBeInstanceOf(Date);
+    });
+
+    it("rejects dismissing a replayed record", async () => {
+      const { token } = await createTestUser("admin");
+
+      const deadLetter = await NotificationDeadLetterModel.create({
+        jobId: "failed-dismiss-2",
+        queueName: "notifications",
+        jobName: "notification.deliver",
+        notificationId: "notification-dismiss-2",
+        attemptsMade: 5,
+        maxAttempts: 5,
+        failedReason: "Delivery failed",
+        failedAt: new Date(),
+        status: "replayed",
+      });
+
+      const response = await request(app)
+        .post(`/api/admin/notifications/dead-letters/${deadLetter.id}/dismiss`)
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("DEAD_LETTER_NOT_DISMISSIBLE");
+    });
+
+    it("returns 404 for a missing dead-letter record", async () => {
+      const { token } = await createTestUser("admin");
+
+      const response = await request(app)
+        .post(
+          "/api/admin/notifications/dead-letters/000000000000000000000000/dismiss",
+        )
+        .set(authenticatedRequest(token));
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("DEAD_LETTER_NOT_FOUND");
+    });
+  });
 });

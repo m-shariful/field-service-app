@@ -4,6 +4,14 @@ import type {
   NotificationJobName,
 } from "../../queues/notification.queue";
 import { sendError, sendSuccess } from "../../utils/api-response";
+import {
+  NotificationDeadLetterDismissError,
+  dismissNotificationDeadLetter,
+} from "../services/notification-dead-letter-dismiss.service";
+import {
+  NotificationDeadLetterReplayError,
+  replayNotificationDeadLetter,
+} from "../services/notification-dead-letter-replay.service";
 
 import type { Queue } from "bullmq";
 import type { AuthenticatedRequest } from "../../types/auth";
@@ -136,4 +144,95 @@ export async function listNotificationDeadLettersController(
   });
 
   return sendSuccess(res, result);
+}
+
+export async function replayNotificationDeadLetterController(
+  req: AuthenticatedRequest,
+  res: Response,
+) {
+  const queue = req.app.locals.notificationQueue as
+    | Pick<
+        Queue<NotificationJobData, void, NotificationJobName>,
+        "add" | "getJob"
+      >
+    | undefined;
+
+  if (!queue) {
+    return sendError(
+      res,
+      "NOTIFICATION_QUEUE_UNAVAILABLE",
+      "Notification queue is unavailable",
+      503,
+    );
+  }
+
+  try {
+    const deadLetterId = req.params.id;
+
+    if (typeof deadLetterId !== "string" || !deadLetterId.trim()) {
+      return sendError(
+        res,
+        "INVALID_DEAD_LETTER_ID",
+        "A valid dead-letter ID is required",
+        400,
+      );
+    }
+
+    const result = await replayNotificationDeadLetter(deadLetterId, queue);
+
+    return sendSuccess(res, result);
+  } catch (error) {
+    if (error instanceof NotificationDeadLetterReplayError) {
+      const statusCode =
+        error.code === "DEAD_LETTER_NOT_FOUND"
+          ? 404
+          : error.code === "DEAD_LETTER_REPLAY_UNSUPPORTED"
+            ? 422
+            : 409;
+
+      return sendError(
+        res,
+        error.code,
+        "The dead-letter record cannot be replayed",
+        statusCode,
+      );
+    }
+
+    throw error;
+  }
+}
+
+export async function dismissNotificationDeadLetterController(
+  req: AuthenticatedRequest,
+  res: Response,
+) {
+  try {
+    const deadLetterId = req.params.id;
+
+    if (typeof deadLetterId !== "string" || !deadLetterId.trim()) {
+      return sendError(
+        res,
+        "INVALID_DEAD_LETTER_ID",
+        "A valid dead-letter ID is required",
+        400,
+      );
+    }
+
+    const result = await dismissNotificationDeadLetter(deadLetterId);
+
+    return sendSuccess(res, result);
+  } catch (error) {
+    if (error instanceof NotificationDeadLetterDismissError) {
+      const statusCode = error.code === "DEAD_LETTER_NOT_FOUND" ? 404 : 409;
+
+      return sendError(
+        res,
+        error.code,
+        "The dead-letter record cannot be dismissed",
+        statusCode,
+      );
+    }
+
+    throw error;
+  }
 }
