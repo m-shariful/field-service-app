@@ -1,3 +1,4 @@
+import type { Request, Response } from "express";
 import type {
   NotificationJobData,
   NotificationJobName,
@@ -5,14 +6,31 @@ import type {
 import { sendError, sendSuccess } from "../../utils/api-response";
 
 import type { Queue } from "bullmq";
-import type { Response } from "express";
 import type { AuthenticatedRequest } from "../../types/auth";
+import type { NotificationDeadLetterStatus } from "../models/notification-dead-letter";
+import { listNotificationDeadLetters } from "../services/notification-dead-letter-list.service";
 import { getNotificationQueueStatistics } from "../services/notification-observability.service";
 
 type NotificationQueue = Pick<
   Queue<NotificationJobData, void, NotificationJobName>,
   "name" | "getJobCounts" | "isPaused"
 >;
+
+const DEAD_LETTER_STATUSES: NotificationDeadLetterStatus[] = [
+  "open",
+  "replaying",
+  "replayed",
+  "dismissed",
+];
+
+function getQueryString(
+  query: Request["query"],
+  key: string,
+): string | undefined {
+  const value = query[key];
+
+  return typeof value === "string" ? value : undefined;
+}
 
 export async function getNotificationQueueStatisticsController(
   req: AuthenticatedRequest,
@@ -34,4 +52,88 @@ export async function getNotificationQueueStatisticsController(
   const statistics = await getNotificationQueueStatistics(queue);
 
   return sendSuccess(res, statistics);
+}
+
+export async function listNotificationDeadLettersController(
+  req: AuthenticatedRequest,
+  res: Response,
+) {
+  const pageValue = getQueryString(req.query, "page");
+  const limitValue = getQueryString(req.query, "limit");
+  const statusValue = getQueryString(req.query, "status");
+  const fromValue = getQueryString(req.query, "from");
+  const toValue = getQueryString(req.query, "to");
+
+  const page = pageValue === undefined ? 1 : Number(pageValue);
+  const limit = limitValue === undefined ? 20 : Number(limitValue);
+
+  if (!Number.isSafeInteger(page) || page < 1) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "page must be a positive integer",
+      400,
+    );
+  }
+
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "limit must be an integer between 1 and 100",
+      400,
+    );
+  }
+
+  if (
+    statusValue !== undefined &&
+    !DEAD_LETTER_STATUSES.includes(statusValue as NotificationDeadLetterStatus)
+  ) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "status must be open, replaying, replayed, or dismissed",
+      400,
+    );
+  }
+
+  const from = fromValue === undefined ? undefined : new Date(fromValue);
+  const to = toValue === undefined ? undefined : new Date(toValue);
+
+  if (from && Number.isNaN(from.getTime())) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "from must be a valid date",
+      400,
+    );
+  }
+
+  if (to && Number.isNaN(to.getTime())) {
+    return sendError(
+      res,
+      "INVALID_QUERY_PARAMETER",
+      "to must be a valid date",
+      400,
+    );
+  }
+
+  if (from && to && from > to) {
+    return sendError(
+      res,
+      "INVALID_DATE_RANGE",
+      "from must be earlier than or equal to to",
+      400,
+    );
+  }
+
+  const result = await listNotificationDeadLetters({
+    page,
+    limit,
+    status: statusValue as NotificationDeadLetterStatus | undefined,
+    from,
+    to,
+  });
+
+  return sendSuccess(res, result);
 }
