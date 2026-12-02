@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { setupSwagger } from "./config/swagger";
 import { errorHandler } from "./middleware/error-handler";
 import notificationRoutes from "./notifications/routes/notification.routes";
+import adminNotificationRoutes from "./routes/admin-notification.routes";
 import authRoutes from "./routes/auth.routes";
 import jobRoutes from "./routes/job.routes";
 
@@ -60,6 +61,7 @@ app.get("/health/ready", async (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/jobs", jobRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/admin/notifications", adminNotificationRoutes);
 
 app.use(errorHandler);
 

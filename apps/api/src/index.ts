@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import type { Server } from "node:http";
 import app from "./app";
 import { connectToDatabase } from "./config/db";
+import { createNotificationQueue } from "./queues/notification.queue";
 
 const PORT = Number(process.env.PORT) || 5000;
 const REDIS_URL = process.env.REDIS_URL?.trim() || "redis://127.0.0.1:6379";
@@ -25,6 +26,8 @@ async function main(): Promise<void> {
   let server: Server | undefined;
   let redis: Redis | undefined;
   let shutdownPromise: Promise<void> | undefined;
+
+  let notificationQueue: ReturnType<typeof createNotificationQueue> | undefined;
 
   const shutdown = (signal: NodeJS.Signals): Promise<void> => {
     if (shutdownPromise) return shutdownPromise;
@@ -52,6 +55,15 @@ async function main(): Promise<void> {
             resolve();
           });
         });
+      }
+
+      if (notificationQueue) {
+        try {
+          await notificationQueue.close();
+        } catch (error) {
+          shutdownFailed = true;
+          logError("api.notification_queue_close_failed", error);
+        }
       }
 
       if (redis) {
@@ -109,6 +121,10 @@ async function main(): Promise<void> {
     await redis.connect();
     await redis.ping();
 
+    notificationQueue = createNotificationQueue();
+    await notificationQueue.waitUntilReady();
+    app.locals.notificationQueue = notificationQueue;
+
     app.locals.checkRedis = async (): Promise<void> => {
       await redis!.ping();
     };
@@ -147,6 +163,12 @@ async function main(): Promise<void> {
     if (server) {
       await new Promise<void>((resolve) => {
         server!.close(() => resolve());
+      });
+    }
+
+    if (notificationQueue) {
+      await notificationQueue.close().catch((error) => {
+        logError("api.notification_queue_cleanup_failed", error);
       });
     }
 
