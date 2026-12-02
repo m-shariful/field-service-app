@@ -24,7 +24,10 @@ export async function reconcileFailedNotificationJobs(
 
       const maxAttempts = job.opts.attempts ?? 1;
 
-      if (job.attemptsMade < maxAttempts) {
+      const isTerminalFailure =
+        job.data.terminalFailure === true || job.attemptsMade >= maxAttempts;
+
+      if (!isTerminalFailure) {
         continue;
       }
 

@@ -1,4 +1,4 @@
-import { Worker, type Processor } from "bullmq";
+import { UnrecoverableError, Worker, type Processor } from "bullmq";
 
 import { getRedisConnectionOptions } from "../config/redis";
 import { recordNotificationDeadLetter } from "../notifications/services/notification-dead-letter.service";
@@ -39,7 +39,10 @@ export function createNotificationWorker(
   worker.on("failed", (job, error) => {
     const maxAttempts = job?.opts.attempts ?? 1;
     const attemptsMade = job?.attemptsMade ?? 0;
-    const isTerminalFailure = attemptsMade >= maxAttempts;
+    const isTerminalFailure =
+      error instanceof UnrecoverableError ||
+      job?.data.terminalFailure === true ||
+      attemptsMade >= maxAttempts;
 
     console.error(
       JSON.stringify({

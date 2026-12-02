@@ -1,4 +1,4 @@
-import type { Job } from "bullmq";
+import { UnrecoverableError, type Job } from "bullmq";
 
 import { NotificationModel } from "../notifications/models/notification";
 import {
@@ -35,6 +35,12 @@ export function createNotificationProcessor(
       );
 
       console.log(`[Notification Processor] ${notificationId}: ${result}`);
+
+      if (result === "failed") {
+        throw new UnrecoverableError(
+          `NOTIFICATION_DELIVERY_TERMINAL_FAILURE: ${notificationId}`,
+        );
+      }
 
       if (result === "accepted" || result === "already_processed") {
         const notification = await NotificationModel.findOne({

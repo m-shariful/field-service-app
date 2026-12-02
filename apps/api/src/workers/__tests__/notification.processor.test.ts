@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Job } from "bullmq";
-import { NOTIFICATION_JOB_NAMES } from "../../queues/queue.constants";
+import { type Job } from "bullmq";
 import type { NotificationDeliveryHandler } from "../../notifications/services/notification-delivery.service";
 import type { NotificationJobData } from "../../queues/notification.queue";
+import { NOTIFICATION_JOB_NAMES } from "../../queues/queue.constants";
 import { createNotificationProcessor } from "../notification.processor";
 
 const mocks = vi.hoisted(() => ({
@@ -125,7 +125,7 @@ describe("notification processor", () => {
     );
   });
 
-  it("does not schedule receipt checks when delivery fails", async () => {
+  it("throws an unrecoverable error when delivery permanently fails", async () => {
     mocks.processNotificationDelivery.mockResolvedValue("failed");
 
     const processor = createNotificationProcessor(
@@ -133,7 +133,12 @@ describe("notification processor", () => {
       scheduleReceiptCheck,
     );
 
-    await processor(createJob(NOTIFICATION_JOB_NAMES.DELIVER));
+    await expect(
+      processor(createJob(NOTIFICATION_JOB_NAMES.DELIVER)),
+    ).rejects.toMatchObject({
+      name: "UnrecoverableError",
+      message: `NOTIFICATION_DELIVERY_TERMINAL_FAILURE: ${notificationId}`,
+    });
 
     expect(mocks.findOne).not.toHaveBeenCalled();
     expect(scheduleReceiptCheck).not.toHaveBeenCalled();
