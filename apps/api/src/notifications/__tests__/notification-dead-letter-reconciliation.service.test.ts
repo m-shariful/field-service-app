@@ -18,6 +18,7 @@ function createFailedJob(options: {
   attempts?: number;
   name?: string;
   notificationId?: string;
+  failedReason?: string;
 }) {
   return {
     id:
@@ -32,7 +33,7 @@ function createFailedJob(options: {
     opts: {
       attempts: options.attempts ?? 5,
     },
-    failedReason: "Redis unavailable",
+    failedReason: options.failedReason ?? "Redis unavailable",
     finishedOn: 1_800_000_000_000,
   };
 }
@@ -90,6 +91,36 @@ describe("reconcileFailedNotificationJobs", () => {
     expect(result).toEqual({
       scanned: 1,
       recorded: 0,
+    });
+  });
+
+  it("records permanent delivery failures before exhausting all attempts", async () => {
+    const job = createFailedJob({
+      attemptsMade: 1,
+      attempts: 5,
+      failedReason: "NOTIFICATION_DELIVERY_TERMINAL_FAILURE: notification-1",
+    });
+
+    const queue = {
+      name: "notifications",
+      getFailed: vi.fn().mockResolvedValue([job]),
+    } as unknown as Queue<NotificationJobData>;
+
+    const result = await reconcileFailedNotificationJobs(queue);
+
+    expect(mocks.recordNotificationDeadLetter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: "job-1",
+        notificationId: "notification-1",
+        attemptsMade: 1,
+        maxAttempts: 5,
+        failedReason: "NOTIFICATION_DELIVERY_TERMINAL_FAILURE: notification-1",
+      }),
+    );
+
+    expect(result).toEqual({
+      scanned: 1,
+      recorded: 1,
     });
   });
 
