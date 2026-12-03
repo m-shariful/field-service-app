@@ -134,4 +134,42 @@ describe("Expo push batch retry", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("aborts an in-flight Expo request when the processing lease is lost", async () => {
+    const controller = new AbortController();
+
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+
+          if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+          }
+
+          signal?.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        }),
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const context = createContext([], undefined, controller.signal);
+
+    const delivery = deliverExpoPushNotification(notification, context);
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    controller.abort(new Error("NOTIFICATION_PROCESSING_LEASE_LOST"));
+
+    await expect(delivery).rejects.toThrow(
+      "NOTIFICATION_PROCESSING_LEASE_LOST",
+    );
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 });

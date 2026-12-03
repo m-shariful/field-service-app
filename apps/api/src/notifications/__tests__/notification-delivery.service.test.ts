@@ -525,4 +525,60 @@ describe("notification delivery lifecycle", () => {
     expect(result).toBe("skipped");
     expect(deliver).not.toHaveBeenCalled();
   });
+
+  it("fails closed when processing lease renewal fails", async () => {
+    const notification = await createQueuedNotification();
+
+    const updateSpy = vi
+      .spyOn(NotificationModel, "updateOne")
+      .mockRejectedValue(new Error("MongoDB renewal unavailable"));
+
+    const deliver = vi.fn(
+      (_notification, context) =>
+        new Promise<{
+          status: "accepted";
+          providerTicketIds: string[];
+        }>((_resolve, reject) => {
+          context.signal.addEventListener(
+            "abort",
+            () => reject(context.signal.reason),
+            { once: true },
+          );
+        }),
+    );
+
+    try {
+      const delivery = processNotificationDelivery(
+        notification.id,
+        job,
+        deliver,
+        {
+          leaseDurationMs: 1_500,
+          heartbeatIntervalMs: 200,
+        },
+      );
+
+      await vi.waitFor(() => {
+        expect(deliver).toHaveBeenCalledOnce();
+      });
+
+      await expect(delivery).rejects.toThrow(
+        "NOTIFICATION_PROCESSING_LEASE_RENEWAL_FAILED",
+      );
+
+      expect(updateSpy).toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const stored = await NotificationModel.findOne({
+      id: notification.id,
+    })
+      .select("+deliveryStatus +processingLeaseToken")
+      .lean();
+
+    // Failed renewal must not allow the old worker to release its lease.
+    expect(stored?.deliveryStatus).toBe("processing");
+    expect(stored?.processingLeaseToken).toBeDefined();
+  });
 });
