@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import {
+  isNotificationDeviceRegistered,
+  registerNotificationDevice,
+} from "@/features/notifications/services/notification-device.service";
+import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -6,10 +10,8 @@ import {
   Text,
   View,
 } from "react-native";
-import {
-  getPushRegistrationState,
-  registerPushNotifications,
-} from "./push-notifications.service";
+
+import { useAuthStore } from "@/stores/auth.store";
 
 type SetupStatus =
   | "loading"
@@ -17,45 +19,66 @@ type SetupStatus =
   | "registered"
   | "denied"
   | "unsupported"
+  | "offline"
   | "error";
 
 export function PushNotificationSetup() {
+  const user = useAuthStore((state) => state.user);
+  const sessionMode = useAuthStore((state) => state.sessionMode);
+
   const [status, setStatus] = useState<SetupStatus>("loading");
 
+  const refreshRegistrationState = useCallback(async () => {
+    if (!user) {
+      setStatus("idle");
+      return;
+    }
+
+    try {
+      const registered = await isNotificationDeviceRegistered(user.id);
+
+      if (registered) {
+        setStatus("registered");
+        return;
+      }
+
+      setStatus(sessionMode === "offline" ? "offline" : "idle");
+    } catch (error) {
+      console.warn("Could not check notification registration:", error);
+      setStatus("error");
+    }
+  }, [user, sessionMode]);
+
   useEffect(() => {
-    let mounted = true;
-
-    void getPushRegistrationState()
-      .then((isRegistered) => {
-        if (mounted) {
-          setStatus(isRegistered ? "registered" : "idle");
-        }
-      })
-      .catch(() => {
-        if (mounted) {
-          setStatus("idle");
-        }
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    void refreshRegistrationState();
+  }, [refreshRegistrationState]);
 
   const handleEnable = async () => {
+    if (!user) {
+      return;
+    }
+
+    if (sessionMode !== "online") {
+      setStatus("offline");
+      return;
+    }
+
     try {
       setStatus("loading");
 
-      const result = await registerPushNotifications();
+      const result = await registerNotificationDevice(user.id);
 
-      switch (result.status) {
+      switch (result) {
         case "registered":
+        case "already_registered":
           setStatus("registered");
           break;
-        case "permission-denied":
+
+        case "permission_denied":
           setStatus("denied");
           break;
-        case "unsupported":
+
+        case "unsupported_platform":
           setStatus("unsupported");
           break;
       }
@@ -87,15 +110,17 @@ export function PushNotificationSetup() {
           </View>
         ) : (
           <>
-            <Pressable
-              onPress={() => void handleEnable()}
-              style={({ pressed }) => [
-                styles.button,
-                pressed && styles.buttonPressed,
-              ]}
-            >
-              <Text style={styles.buttonText}>Enable push notifications</Text>
-            </Pressable>
+            {sessionMode === "online" ? (
+              <Pressable
+                onPress={() => void handleEnable()}
+                style={({ pressed }) => [
+                  styles.button,
+                  pressed && styles.buttonPressed,
+                ]}
+              >
+                <Text style={styles.buttonText}>Enable push notifications</Text>
+              </Pressable>
+            ) : null}
 
             {status === "denied" && (
               <Text style={styles.statusText}>
@@ -107,6 +132,12 @@ export function PushNotificationSetup() {
             {status === "unsupported" && (
               <Text style={styles.statusText}>
                 Push notifications require a supported physical device.
+              </Text>
+            )}
+
+            {status === "offline" && (
+              <Text style={styles.statusText}>
+                Connect to the internet to enable push notifications.
               </Text>
             )}
 
@@ -152,6 +183,9 @@ const styles = StyleSheet.create({
   },
   buttonPressed: {
     opacity: 0.8,
+  },
+  buttonDisabled: {
+    opacity: 0.5,
   },
   buttonText: {
     color: "#FFFFFF",

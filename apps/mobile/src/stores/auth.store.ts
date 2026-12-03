@@ -8,6 +8,7 @@ import { authDebug } from "@/debug/auth-debug";
 import type { AuthUser } from "@/types/auth";
 
 import { ApiError } from "@/api/api-error";
+import { deactivateNotificationDevice } from "@/features/notifications/services/notification-device.service";
 import {
   canUseOfflineSession,
   clearOfflineSession,
@@ -43,11 +44,26 @@ async function clearLocalAuthState(): Promise<void> {
   await Promise.all([clearSessionTokens(), clearOfflineSession()]);
 }
 
-export const useAuthStore = create<AuthState>((set) => {
+export const useAuthStore = create<AuthState>((set, get) => {
   const signOut = async () => {
     authDebug("LOGOUT_START");
 
     try {
+      // const currentUser = useAuthStore.getState().user;
+      const currentUser = get().user;
+
+      if (currentUser) {
+        try {
+          await deactivateNotificationDevice(currentUser.id);
+
+          authDebug("NOTIFICATION_DEVICE_DEACTIVATED");
+        } catch (error) {
+          authDebug("NOTIFICATION_DEVICE_DEACTIVATION_FAILED", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
       const refreshToken = await getRefreshToken();
 
       if (refreshToken) {
