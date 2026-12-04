@@ -318,9 +318,20 @@ describe("PATCH /api/jobs/:id/status", () => {
 
     const updatedJob = await JobModel.findOne({
       id: "job-status-001",
-    }).lean();
+    })
+      .select("+notificationEvents")
+      .lean();
 
     expect(updatedJob?.status).toBe("in_progress");
+    expect(updatedJob?.version).toBe(2);
+    expect(updatedJob?.notificationEvents).toHaveLength(1);
+    expect(updatedJob?.notificationEvents?.[0]).toMatchObject({
+      type: "JOB_STATUS_CHANGED",
+      fromStatus: "scheduled",
+      toStatus: "in_progress",
+      version: 2,
+      processedAt: null,
+    });
   });
 
   it("moves an in_progress job to completed", async () => {

@@ -8,7 +8,9 @@ import {
 
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
+import { processPendingJobNotificationEvents } from "./notifications/services/notification-job-event.service";
 import { dispatchPendingNotifications } from "./notifications/services/notification-outbox.service";
+import { scheduleOverdueJobEvents } from "./notifications/services/notification-overdue.service";
 import { createNotificationQueue } from "./queues/notification.queue";
 
 const DEFAULT_INTERVAL_MS = 5_000;
@@ -101,6 +103,40 @@ async function main(): Promise<void> {
 
     const runLoop = async (): Promise<void> => {
       while (!stopping) {
+        try {
+          const result = await scheduleOverdueJobEvents();
+
+          if (result.scheduled > 0) {
+            console.info(
+              JSON.stringify({
+                level: "info",
+                event: "notification.overdue_events.scheduled",
+                ...result,
+                occurredAt: new Date().toISOString(),
+              }),
+            );
+          }
+        } catch (error) {
+          logError("notification.overdue_events.scheduling_failed", error);
+        }
+
+        try {
+          const result = await processPendingJobNotificationEvents();
+
+          if (result.processed > 0) {
+            console.info(
+              JSON.stringify({
+                level: "info",
+                event: "notification.job_events.processed",
+                ...result,
+                occurredAt: new Date().toISOString(),
+              }),
+            );
+          }
+        } catch (error) {
+          logError("notification.job_events.processing_failed", error);
+        }
+
         // Reminder scheduling must not prevent outbox dispatch.
         try {
           const result = await scheduleJobReminders();

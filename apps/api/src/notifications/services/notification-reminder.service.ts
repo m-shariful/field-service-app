@@ -79,18 +79,42 @@ export async function scheduleJobReminders(
     throw new Error("INVALID_JOB_REMINDER_INTERVALS");
   }
 
-  const jobs = await JobModel.find({
-    status: "scheduled",
-    deletedAt: null,
-    scheduledAt: {
-      $gt: now.toISOString(),
-      $lte: new Date(
-        now.getTime() + firstReminderMinutes * 60_000,
-      ).toISOString(),
+  const jobs = await JobModel.aggregate<ReminderJob>([
+    {
+      $match: {
+        status: "scheduled",
+        deletedAt: null,
+      },
     },
-  })
-    .select("id userId title scheduledAt location")
-    .lean<ReminderJob[]>();
+    {
+      $addFields: {
+        parsedScheduledAt: {
+          $dateFromString: {
+            dateString: "$scheduledAt",
+            onError: null,
+            onNull: null,
+          },
+        },
+      },
+    },
+    {
+      $match: {
+        parsedScheduledAt: {
+          $gt: now,
+          $lte: new Date(now.getTime() + firstReminderMinutes * 60_000),
+        },
+      },
+    },
+    {
+      $project: {
+        id: 1,
+        userId: 1,
+        title: 1,
+        scheduledAt: 1,
+        location: 1,
+      },
+    },
+  ]);
 
   let created = 0;
 
@@ -104,43 +128,45 @@ export async function scheduleJobReminders(
 
     const remainingMinutes = remainingMs / 60_000;
 
-    const reminders = [
-      {
-        minutes: firstReminderMinutes,
-        label: "first-reminder",
-        title: "Upcoming job reminder",
-        body: `Your job "${job.title}" is scheduled soon.`,
-      },
-      {
-        minutes: secondReminderMinutes,
-        label: "second-reminder",
-        title: "Job starting soon",
-        body: `Your job "${job.title}" is approaching its scheduled time.`,
-      },
-    ];
+    // Mutually exclusive windows: a job close to its start time gets
+    // the second reminder only, never both reminders in the same cycle.
+    const reminder =
+      remainingMinutes <= secondReminderMinutes
+        ? {
+            minutes: secondReminderMinutes,
+            label: "second-reminder",
+            title: "Job starting soon",
+            body: `Your job "${job.title}" is approaching its scheduled time.`,
+          }
+        : remainingMinutes <= firstReminderMinutes
+          ? {
+              minutes: firstReminderMinutes,
+              label: "first-reminder",
+              title: "Upcoming job reminder",
+              body: `Your job "${job.title}" is scheduled soon.`,
+            }
+          : null;
 
-    for (const reminder of reminders) {
-      if (remainingMinutes > reminder.minutes) {
-        continue;
-      }
+    if (!reminder) {
+      continue;
+    }
 
-      const result = await createNotificationWithResult({
-        userId: job.userId,
-        type: "JOB_REMINDER",
-        title: reminder.title,
-        body: reminder.body,
+    const result = await createNotificationWithResult({
+      userId: job.userId,
+      type: "JOB_REMINDER",
+      title: reminder.title,
+      body: reminder.body,
+      jobId: job.id,
+      data: {
         jobId: job.id,
-        data: {
-          jobId: job.id,
-          scheduledAt: job.scheduledAt,
-          reminderMinutes: reminder.minutes,
-        },
-        dedupeKey: `job-reminder:${job.id}:${job.scheduledAt}:${reminder.label}`,
-      });
+        scheduledAt: job.scheduledAt,
+        reminderMinutes: reminder.minutes,
+      },
+      dedupeKey: `job-reminder:${job.id}:${job.scheduledAt}:${reminder.label}`,
+    });
 
-      if (result.created) {
-        created += 1;
-      }
+    if (result.created) {
+      created += 1;
     }
   }
 

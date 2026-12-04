@@ -1,8 +1,20 @@
 import { Schema, model } from "mongoose";
 
 export type JobStatus = "scheduled" | "in_progress" | "completed";
-
 export type JobPriority = "low" | "medium" | "high" | "urgent";
+
+export type JobNotificationEventType = "JOB_STATUS_CHANGED" | "JOB_OVERDUE";
+
+export interface JobNotificationEvent {
+  eventId: string;
+  type: JobNotificationEventType;
+  fromStatus?: JobStatus;
+  toStatus?: JobStatus;
+  scheduledAt: string;
+  version: number;
+  occurredAt: Date;
+  processedAt: Date | null;
+}
 
 export interface Job {
   id: string;
@@ -22,7 +34,34 @@ export interface Job {
   version: number;
 
   deletedAt?: Date | null;
+
+  // Internal durable notification outbox. Never expose in API responses.
+  notificationEvents?: JobNotificationEvent[];
 }
+
+const jobNotificationEventSchema = new Schema<JobNotificationEvent>(
+  {
+    eventId: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["JOB_STATUS_CHANGED", "JOB_OVERDUE"],
+      required: true,
+    },
+    fromStatus: {
+      type: String,
+      enum: ["scheduled", "in_progress", "completed"],
+    },
+    toStatus: {
+      type: String,
+      enum: ["scheduled", "in_progress", "completed"],
+    },
+    scheduledAt: { type: String, required: true },
+    version: { type: Number, required: true },
+    occurredAt: { type: Date, required: true },
+    processedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
 
 const jobSchema = new Schema<Job>(
   {
@@ -70,6 +109,11 @@ const jobSchema = new Schema<Job>(
       type: Date,
       default: null,
     },
+    notificationEvents: {
+      type: [jobNotificationEventSchema],
+      default: [],
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -78,5 +122,7 @@ const jobSchema = new Schema<Job>(
     versionKey: false,
   },
 );
+
+jobSchema.index({ status: 1, deletedAt: 1 });
 
 export const JobModel = model<Job>("Job", jobSchema);

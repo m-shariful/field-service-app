@@ -147,4 +147,24 @@ describe("job reminder scheduler", () => {
       2,
     );
   });
+
+  it("creates only the one-hour reminder when a job is five minutes away", async () => {
+    const scheduledAt = new Date(now.getTime() + 5 * 60_000).toISOString();
+
+    const job = await createScheduledJob(scheduledAt);
+
+    const result = await runScheduler();
+
+    expect(result.created).toBe(1);
+
+    const reminders = await NotificationModel.find({
+      userId: job.userId,
+      jobId: job.id,
+      type: "JOB_REMINDER",
+    }).lean();
+
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.data?.reminderMinutes).toBe(SECOND_REMINDER_MINUTES);
+    expect(reminders[0]?.dedupeKey).toContain("second-reminder");
+  });
 });

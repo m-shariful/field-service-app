@@ -1,5 +1,6 @@
 import { Job, JobModel, JobPriority, JobStatus } from "../models/job";
 
+import { randomUUID } from "node:crypto";
 import type { UserRole } from "../models/user";
 import { transitionJobStatus } from "./job-status.service";
 
@@ -153,6 +154,7 @@ export async function updateJobStatus(
    * Step 2: Enforce the existing business state machine.
    */
   const nextStatus = transitionJobStatus(currentJob.status, newStatus);
+  const occurredAt = new Date();
 
   /**
    * Step 3: Compare-and-set.
@@ -176,6 +178,18 @@ export async function updateJobStatus(
       },
       $inc: {
         version: 1,
+      },
+      $push: {
+        notificationEvents: {
+          eventId: randomUUID(),
+          type: "JOB_STATUS_CHANGED",
+          fromStatus: currentJob.status,
+          toStatus: nextStatus,
+          scheduledAt: currentJob.scheduledAt,
+          version: baseVersion + 1,
+          occurredAt,
+          processedAt: null,
+        },
       },
     },
     {
