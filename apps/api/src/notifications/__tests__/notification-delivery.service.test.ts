@@ -581,4 +581,24 @@ describe("notification delivery lifecycle", () => {
     expect(stored?.deliveryStatus).toBe("processing");
     expect(stored?.processingLeaseToken).toBeDefined();
   });
+
+  it("does not retry a notification when its receipt becomes unavailable", async () => {
+    const notification = await createQueuedNotification();
+
+    await NotificationModel.updateOne(
+      { id: notification.id },
+      { $set: { deliveryStatus: "receipt_unavailable" } },
+    );
+
+    const deliver = vi.fn();
+
+    const result = await processNotificationDelivery(
+      notification.id,
+      job,
+      deliver,
+    );
+
+    expect(result).toBe("already_processed");
+    expect(deliver).not.toHaveBeenCalled();
+  });
 });

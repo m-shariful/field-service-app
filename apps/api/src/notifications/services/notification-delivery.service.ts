@@ -19,6 +19,7 @@ const TERMINAL_STATUSES: NotificationDeliveryStatus[] = [
   "partially_failed",
   "failed",
   "skipped",
+  "receipt_unavailable",
 ];
 
 export interface NotificationDeliveryResult {
