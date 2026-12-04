@@ -8,6 +8,8 @@ import Constants from "expo-constants";
 import { Platform } from "react-native";
 
 const DEVICE_REGISTRATION_KEY = "field_service_notification_device";
+const PENDING_DEACTIVATIONS_KEY =
+  "field_service_notification_pending_deactivations";
 
 export type NotificationRegistrationResult =
   | "registered"
@@ -29,6 +31,11 @@ interface RegisterDeviceInput {
 }
 
 interface StoredDeviceRegistration {
+  userId: string;
+  token: string;
+}
+
+interface PendingDeviceDeactivation {
   userId: string;
   token: string;
 }
@@ -119,6 +126,95 @@ async function clearStoredRegistration(): Promise<void> {
   await SecureStore.deleteItemAsync(DEVICE_REGISTRATION_KEY);
 }
 
+async function getPendingDeactivations(): Promise<PendingDeviceDeactivation[]> {
+  const storedValue = await SecureStore.getItemAsync(PENDING_DEACTIVATIONS_KEY);
+
+  if (!storedValue) {
+    return [];
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(storedValue);
+
+    if (!Array.isArray(parsed)) {
+      await SecureStore.deleteItemAsync(PENDING_DEACTIVATIONS_KEY);
+      return [];
+    }
+
+    return parsed.filter(
+      (entry): entry is PendingDeviceDeactivation =>
+        typeof entry?.userId === "string" &&
+        entry.userId.length > 0 &&
+        typeof entry?.token === "string" &&
+        entry.token.length > 0,
+    );
+  } catch {
+    await SecureStore.deleteItemAsync(PENDING_DEACTIVATIONS_KEY);
+    return [];
+  }
+}
+
+async function savePendingDeactivations(
+  entries: PendingDeviceDeactivation[],
+): Promise<void> {
+  if (entries.length === 0) {
+    await SecureStore.deleteItemAsync(PENDING_DEACTIVATIONS_KEY);
+    return;
+  }
+
+  await SecureStore.setItemAsync(
+    PENDING_DEACTIVATIONS_KEY,
+    JSON.stringify(entries),
+  );
+}
+
+async function enqueuePendingDeactivation(
+  entry: PendingDeviceDeactivation,
+): Promise<void> {
+  const entries = await getPendingDeactivations();
+
+  const alreadyQueued = entries.some(
+    (item) => item.userId === entry.userId && item.token === entry.token,
+  );
+
+  if (!alreadyQueued) {
+    entries.push(entry);
+    await savePendingDeactivations(entries);
+  }
+}
+
+async function removePendingDeactivation(
+  userId: string,
+  token: string,
+): Promise<void> {
+  const entries = await getPendingDeactivations();
+
+  await savePendingDeactivations(
+    entries.filter((entry) => entry.userId !== userId || entry.token !== token),
+  );
+}
+
+export async function retryPendingNotificationDeactivations(
+  userId: string,
+): Promise<void> {
+  if (!userId.trim()) {
+    return;
+  }
+
+  const entries = await getPendingDeactivations();
+
+  const userEntries = entries.filter((entry) => entry.userId === userId);
+
+  for (const entry of userEntries) {
+    await apiDelete<{ data: { deactivated: boolean } }>(
+      "/api/notifications/devices",
+      { token: entry.token },
+    );
+
+    await removePendingDeactivation(entry.userId, entry.token);
+  }
+}
+
 async function requestNotificationPermission(): Promise<boolean> {
   let permission = await Notifications.getPermissionsAsync();
 
@@ -198,6 +294,15 @@ async function performRegistration(
     token,
   });
 
+  // A successful registration transfers this installation to the
+  // authenticated user. An old pending deactivation for this token
+  // is no longer applicable.
+  const pendingEntries = await getPendingDeactivations();
+
+  await savePendingDeactivations(
+    pendingEntries.filter((entry) => entry.token !== token),
+  );
+
   return "registered";
 }
 
@@ -241,14 +346,32 @@ export async function deactivateNotificationDevice(
     return;
   }
 
+  let shouldClearRegistration = false;
+
   try {
     await apiDelete<{ data: { deactivated: boolean } }>(
       "/api/notifications/devices",
       { token: storedRegistration.token },
     );
+
+    await removePendingDeactivation(userId, storedRegistration.token);
+
+    shouldClearRegistration = true;
+  } catch (error) {
+    // Persist the retry information before clearing active registration.
+    await enqueuePendingDeactivation({
+      userId,
+      token: storedRegistration.token,
+    });
+
+    shouldClearRegistration = true;
+
+    throw error;
   } finally {
     // Clear local state even when the server cannot be reached.
     // The next explicit registration can safely activate the device again.
-    await clearStoredRegistration();
+    if (shouldClearRegistration) {
+      await clearStoredRegistration();
+    }
   }
 }

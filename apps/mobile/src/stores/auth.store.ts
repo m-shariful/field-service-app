@@ -8,7 +8,6 @@ import { authDebug } from "@/debug/auth-debug";
 import type { AuthUser } from "@/types/auth";
 
 import { ApiError } from "@/api/api-error";
-import { deactivateNotificationDevice } from "@/features/notifications/services/notification-device.service";
 import {
   canUseOfflineSession,
   clearOfflineSession,
@@ -19,6 +18,11 @@ import {
   saveOfflineSession,
   saveSessionTokens,
 } from "@/storage/auth-storage";
+
+import {
+  deactivateNotificationDevice,
+  retryPendingNotificationDeactivations,
+} from "@/features/notifications/services/notification-device.service";
 
 // Learning: represents the app's current session mode.
 export type SessionMode = "online" | "offline" | "signed_out";
@@ -194,6 +198,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
             userId: response.data.id,
           });
 
+          try {
+            await retryPendingNotificationDeactivations(response.data.id);
+          } catch (error) {
+            authDebug("PENDING_NOTIFICATION_DEACTIVATION_RETRY_FAILED", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+
           return;
         } catch (error) {
           /**
@@ -323,6 +335,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
       authDebug("SESSION_ACTIVE", {
         userId: user.id,
       });
+
+      try {
+        await retryPendingNotificationDeactivations(user.id);
+      } catch (error) {
+        authDebug("PENDING_NOTIFICATION_DEACTIVATION_RETRY_FAILED", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
 
     signOut,

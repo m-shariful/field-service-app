@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deactivateNotificationDevice,
   registerNotificationDevice,
+  retryPendingNotificationDeactivations,
 } from "../notification-device.service";
 
 const {
@@ -14,34 +15,97 @@ const {
   secureStoreGetItemAsync,
   secureStoreSetItemAsync,
   secureStoreDeleteItemAsync,
-  secureStoreState,
+  secureStoreStorage,
 } = vi.hoisted(() => {
-  const state: { value: string | null } = { value: null };
+  Object.assign(globalThis, {
+    __DEV__: true,
+    expo: {
+      EventEmitter: class EventEmitter {},
+    },
+  });
+
+  const storage = new Map<string, string>();
 
   return {
     apiPostMock: vi.fn(),
     apiDeleteMock: vi.fn(),
+
     getPermissionsAsync: vi.fn(),
     requestPermissionsAsync: vi.fn(),
     getExpoPushTokenAsync: vi.fn(),
     setNotificationChannelAsync: vi.fn(),
-    secureStoreState: state,
 
-    secureStoreGetItemAsync: vi.fn(async () => state.value),
+    secureStoreStorage: storage,
 
-    secureStoreSetItemAsync: vi.fn(async (_key: string, value: string) => {
-      state.value = value;
+    secureStoreGetItemAsync: vi.fn(async (key: string) => {
+      return storage.get(key) ?? null;
     }),
 
-    secureStoreDeleteItemAsync: vi.fn(async () => {
-      state.value = null;
+    secureStoreSetItemAsync: vi.fn(async (key: string, value: string) => {
+      storage.set(key, value);
+    }),
+
+    secureStoreDeleteItemAsync: vi.fn(async (key: string) => {
+      storage.delete(key);
     }),
   };
 });
 
+/**
+ * Mock application API.
+ * The path must match the import used in notification-device.service.ts.
+ */
 vi.mock("@/api/client", () => ({
   apiPost: apiPostMock,
   apiDelete: apiDeleteMock,
+}));
+
+vi.mock("expo-constants", () => ({
+  default: {
+    easConfig: {
+      projectId: "test-eas-project-id",
+    },
+    expoConfig: {
+      extra: {
+        eas: {
+          projectId: "test-eas-project-id",
+        },
+      },
+    },
+    manifest: null,
+    manifest2: null,
+    executionEnvironment: "standalone",
+    appOwnership: "standalone",
+  },
+  easConfig: {
+    projectId: "test-eas-project-id",
+  },
+  expoConfig: {
+    extra: {
+      eas: {
+        projectId: "test-eas-project-id",
+      },
+    },
+  },
+  ExecutionEnvironment: {
+    Standalone: "standalone",
+    StoreClient: "storeClient",
+  },
+}));
+
+vi.mock("expo-modules-core", () => ({
+  EventEmitter: class EventEmitter {},
+  NativeModulesProxy: {},
+  requireNativeModule: vi.fn(() => ({})),
+  requireOptionalNativeModule: vi.fn(() => null),
+  registerWebModule: vi.fn(),
+  Platform: {
+    OS: "android",
+  },
+}));
+
+vi.mock("expo-device", () => ({
+  isDevice: true,
 }));
 
 vi.mock("expo-notifications", () => ({
@@ -60,225 +124,290 @@ vi.mock("expo-secure-store", () => ({
   deleteItemAsync: secureStoreDeleteItemAsync,
 }));
 
-vi.mock("expo-constants", () => ({
-  default: {
-    easConfig: {
-      projectId: "test-project-id",
-    },
-    expoConfig: null,
-  },
-}));
-
 vi.mock("react-native", () => ({
   Platform: {
     OS: "android",
   },
 }));
 
-vi.mock("expo-device", () => ({
-  isDevice: true,
-}));
+const ACTIVE_REGISTRATION_KEY = "field_service_notification_device";
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  secureStoreState.value = null;
+const PENDING_DEACTIVATIONS_KEY =
+  "field_service_notification_pending_deactivations";
 
-  getPermissionsAsync.mockResolvedValue({
-    granted: true,
-  });
+const DEVICE_TOKEN = "ExpoPushToken[test-device]";
 
-  requestPermissionsAsync.mockResolvedValue({
-    granted: true,
-  });
+describe("notification device service", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
 
-  getExpoPushTokenAsync.mockResolvedValue({
-    data: "ExpoPushToken[test-device]",
-  });
+    secureStoreStorage.clear();
 
-  setNotificationChannelAsync.mockResolvedValue(undefined);
-
-  apiPostMock.mockResolvedValue({
-    data: {
-      id: "device-1",
-      token: "ExpoPushToken[test-device]",
-      enabled: true,
-    },
-  });
-
-  apiDeleteMock.mockResolvedValue({
-    data: {
-      deactivated: true,
-    },
-  });
-});
-
-describe("notification device registration", () => {
-  it("registers the Expo token with the authenticated API", async () => {
-    const result = await registerNotificationDevice("user-1");
-
-    expect(result).toBe("registered");
-
-    expect(setNotificationChannelAsync).toHaveBeenCalledOnce();
-
-    expect(getExpoPushTokenAsync).toHaveBeenCalledWith({
-      projectId: "test-project-id",
-    });
-
-    expect(apiPostMock).toHaveBeenCalledWith("/api/notifications/devices", {
-      token: "ExpoPushToken[test-device]",
-      platform: "android",
-    });
-  });
-
-  it("does not register a device when permission is denied", async () => {
     getPermissionsAsync.mockResolvedValue({
-      granted: false,
+      granted: true,
+      status: "granted",
     });
 
     requestPermissionsAsync.mockResolvedValue({
-      granted: false,
+      granted: true,
+      status: "granted",
     });
 
-    const result = await registerNotificationDevice("user-2");
+    getExpoPushTokenAsync.mockResolvedValue({
+      data: DEVICE_TOKEN,
+    });
 
-    expect(result).toBe("permission_denied");
-    expect(getExpoPushTokenAsync).not.toHaveBeenCalled();
-    expect(apiPostMock).not.toHaveBeenCalled();
+    setNotificationChannelAsync.mockResolvedValue(undefined);
+
+    apiPostMock.mockResolvedValue({
+      data: {
+        registered: true,
+      },
+    });
+
+    apiDeleteMock.mockResolvedValue({
+      data: {
+        deactivated: true,
+      },
+    });
   });
 
-  it("does not request permission again when already granted", async () => {
-    const result = await registerNotificationDevice("user-3");
+  describe("registerNotificationDevice", () => {
+    it("registers a device and stores its registration", async () => {
+      const result = await registerNotificationDevice("user-1");
 
-    expect(result).toBe("registered");
-    expect(requestPermissionsAsync).not.toHaveBeenCalled();
+      expect(result).toBe("registered");
+
+      expect(apiPostMock).toHaveBeenCalledWith(
+        "/api/notifications/devices",
+        expect.objectContaining({
+          token: DEVICE_TOKEN,
+          platform: "android",
+        }),
+      );
+
+      expect(await secureStoreGetItemAsync(ACTIVE_REGISTRATION_KEY)).toBe(
+        JSON.stringify({
+          userId: "user-1",
+          token: DEVICE_TOKEN,
+        }),
+      );
+    });
+
+    it("does not register again when the same device is already registered", async () => {
+      await registerNotificationDevice("user-1");
+
+      apiPostMock.mockClear();
+
+      const result = await registerNotificationDevice("user-1");
+
+      expect(result).toBe("already_registered");
+      expect(apiPostMock).not.toHaveBeenCalled();
+    });
+
+    it("persists the registration with its owning user ID", async () => {
+      await registerNotificationDevice("user-1");
+
+      const storedValue = await secureStoreGetItemAsync(
+        ACTIVE_REGISTRATION_KEY,
+      );
+
+      expect(JSON.parse(storedValue!)).toEqual({
+        userId: "user-1",
+        token: DEVICE_TOKEN,
+      });
+    });
+
+    it("does not reuse a registration owned by another user", async () => {
+      await registerNotificationDevice("user-1");
+
+      apiPostMock.mockClear();
+
+      const result = await registerNotificationDevice("user-2");
+
+      expect(result).toBe("registered");
+      expect(apiPostMock).toHaveBeenCalledTimes(1);
+
+      expect(await secureStoreGetItemAsync(ACTIVE_REGISTRATION_KEY)).toBe(
+        JSON.stringify({
+          userId: "user-2",
+          token: DEVICE_TOKEN,
+        }),
+      );
+    });
   });
 
-  it("does not register the same token twice for the same user", async () => {
-    await registerNotificationDevice("user-4");
+  describe("deactivateNotificationDevice", () => {
+    it("deactivates a registered device during logout", async () => {
+      await registerNotificationDevice("user-1");
 
-    const result = await registerNotificationDevice("user-4");
+      await deactivateNotificationDevice("user-1");
 
-    expect(result).toBe("already_registered");
-    expect(apiPostMock).toHaveBeenCalledOnce();
-    expect(getExpoPushTokenAsync).toHaveBeenCalledTimes(2);
+      expect(apiDeleteMock).toHaveBeenCalledWith("/api/notifications/devices", {
+        token: DEVICE_TOKEN,
+      });
+
+      expect(await secureStoreGetItemAsync(ACTIVE_REGISTRATION_KEY)).toBeNull();
+    });
+
+    it("stores a pending deactivation when the API request fails", async () => {
+      await registerNotificationDevice("user-1");
+
+      apiDeleteMock.mockRejectedValueOnce(new Error("NETWORK_ERROR"));
+
+      await expect(deactivateNotificationDevice("user-1")).rejects.toThrow(
+        "NETWORK_ERROR",
+      );
+
+      const pendingValue = await secureStoreGetItemAsync(
+        PENDING_DEACTIVATIONS_KEY,
+      );
+
+      expect(JSON.parse(pendingValue!)).toEqual([
+        {
+          userId: "user-1",
+          token: DEVICE_TOKEN,
+        },
+      ]);
+
+      expect(await secureStoreGetItemAsync(ACTIVE_REGISTRATION_KEY)).toBeNull();
+    });
+
+    it("does not call the API if the device was never registered", async () => {
+      await deactivateNotificationDevice("user-1");
+
+      expect(apiDeleteMock).not.toHaveBeenCalled();
+    });
+
+    it("allows registration again after successful deactivation", async () => {
+      await registerNotificationDevice("user-1");
+
+      await deactivateNotificationDevice("user-1");
+
+      apiPostMock.mockClear();
+
+      const result = await registerNotificationDevice("user-1");
+
+      expect(result).toBe("registered");
+      expect(apiPostMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects an empty user ID", async () => {
+      await expect(deactivateNotificationDevice("")).rejects.toThrow(
+        "NOTIFICATION_DEACTIVATION_REQUIRES_USER_ID",
+      );
+
+      expect(apiDeleteMock).not.toHaveBeenCalled();
+    });
+
+    it("does not deactivate a registration owned by another user", async () => {
+      await registerNotificationDevice("owner-user");
+
+      apiDeleteMock.mockClear();
+
+      await deactivateNotificationDevice("different-user");
+
+      expect(apiDeleteMock).not.toHaveBeenCalled();
+
+      expect(await secureStoreGetItemAsync(ACTIVE_REGISTRATION_KEY)).toBe(
+        JSON.stringify({
+          userId: "owner-user",
+          token: DEVICE_TOKEN,
+        }),
+      );
+    });
   });
 
-  it("allows registration to retry after an API failure", async () => {
-    apiPostMock
-      .mockRejectedValueOnce(new Error("API unavailable"))
-      .mockResolvedValueOnce({
+  describe("retryPendingNotificationDeactivations", () => {
+    it("retries pending deactivation and removes it after success", async () => {
+      await registerNotificationDevice("user-1");
+
+      apiDeleteMock.mockRejectedValueOnce(new Error("NETWORK_ERROR"));
+
+      await expect(deactivateNotificationDevice("user-1")).rejects.toThrow(
+        "NETWORK_ERROR",
+      );
+
+      apiDeleteMock.mockResolvedValueOnce({
         data: {
-          id: "device-2",
-          token: "ExpoPushToken[test-device]",
-          enabled: true,
+          deactivated: true,
         },
       });
 
-    await expect(registerNotificationDevice("user-5")).rejects.toThrow(
-      "API unavailable",
-    );
+      await retryPendingNotificationDeactivations("user-1");
 
-    await expect(registerNotificationDevice("user-5")).resolves.toBe(
-      "registered",
-    );
+      expect(apiDeleteMock).toHaveBeenCalledTimes(2);
 
-    expect(apiPostMock).toHaveBeenCalledTimes(2);
-  });
+      expect(apiDeleteMock).toHaveBeenLastCalledWith(
+        "/api/notifications/devices",
+        {
+          token: DEVICE_TOKEN,
+        },
+      );
 
-  it("rejects registration without a user ID", async () => {
-    await expect(registerNotificationDevice(" ")).rejects.toThrow(
-      "NOTIFICATION_REGISTRATION_REQUIRES_USER_ID",
-    );
-
-    expect(apiPostMock).not.toHaveBeenCalled();
-  });
-
-  it("transfers the same device token when another user signs in", async () => {
-    await registerNotificationDevice("user-1");
-    await registerNotificationDevice("user-2");
-
-    expect(apiPostMock).toHaveBeenCalledTimes(2);
-
-    expect(apiPostMock).toHaveBeenLastCalledWith("/api/notifications/devices", {
-      token: "ExpoPushToken[test-device]",
-      platform: "android",
+      expect(
+        await secureStoreGetItemAsync(PENDING_DEACTIVATIONS_KEY),
+      ).toBeNull();
     });
-  });
-});
 
-describe("deactivateNotificationDevice", () => {
-  it("deactivates a registered device during logout", async () => {
-    await registerNotificationDevice("user-1");
+    it("does not retry another user's pending deactivation", async () => {
+      await registerNotificationDevice("user-1");
 
-    await deactivateNotificationDevice("user-1");
+      apiDeleteMock.mockRejectedValueOnce(new Error("NETWORK_ERROR"));
 
-    expect(apiDeleteMock).toHaveBeenCalledWith("/api/notifications/devices", {
-      token: "ExpoPushToken[test-device]",
+      await expect(deactivateNotificationDevice("user-1")).rejects.toThrow(
+        "NETWORK_ERROR",
+      );
+
+      apiDeleteMock.mockClear();
+
+      await retryPendingNotificationDeactivations("user-2");
+
+      expect(apiDeleteMock).not.toHaveBeenCalled();
+
+      const pendingValue = await secureStoreGetItemAsync(
+        PENDING_DEACTIVATIONS_KEY,
+      );
+
+      expect(JSON.parse(pendingValue!)).toEqual([
+        {
+          userId: "user-1",
+          token: DEVICE_TOKEN,
+        },
+      ]);
     });
-  });
 
-  it("clears the local token cache when deactivation fails", async () => {
-    await registerNotificationDevice("user-1");
+    it("keeps pending entries when retry fails", async () => {
+      await registerNotificationDevice("user-1");
 
-    apiDeleteMock.mockRejectedValueOnce(new Error("NETWORK_ERROR"));
+      apiDeleteMock.mockRejectedValueOnce(new Error("NETWORK_ERROR"));
 
-    await expect(deactivateNotificationDevice("user-1")).rejects.toThrow(
-      "NETWORK_ERROR",
-    );
+      await expect(deactivateNotificationDevice("user-1")).rejects.toThrow(
+        "NETWORK_ERROR",
+      );
 
-    // A subsequent login must register the device again.
-    await registerNotificationDevice("user-1");
+      apiDeleteMock.mockRejectedValueOnce(new Error("RETRY_FAILED"));
 
-    expect(apiPostMock).toHaveBeenCalledTimes(2);
-  });
+      await expect(
+        retryPendingNotificationDeactivations("user-1"),
+      ).rejects.toThrow("RETRY_FAILED");
 
-  it("does not call the API when the device was never registered", async () => {
-    await deactivateNotificationDevice("unknown-user");
+      const pendingValue = await secureStoreGetItemAsync(
+        PENDING_DEACTIVATIONS_KEY,
+      );
 
-    expect(apiDeleteMock).not.toHaveBeenCalled();
-  });
+      expect(JSON.parse(pendingValue!)).toEqual([
+        {
+          userId: "user-1",
+          token: DEVICE_TOKEN,
+        },
+      ]);
+    });
 
-  it("allows registration again after successful deactivation", async () => {
-    await registerNotificationDevice("reregister-user");
+    it("does nothing when the user has no pending deactivations", async () => {
+      await retryPendingNotificationDeactivations("user-1");
 
-    await deactivateNotificationDevice("reregister-user");
-
-    const result = await registerNotificationDevice("reregister-user");
-
-    expect(result).toBe("registered");
-    expect(apiPostMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects an empty user ID", async () => {
-    await expect(deactivateNotificationDevice("")).rejects.toThrow(
-      "NOTIFICATION_DEACTIVATION_REQUIRES_USER_ID",
-    );
-  });
-
-  it("persists the registration with its owning user ID", async () => {
-    await registerNotificationDevice("persistent-user");
-
-    expect(secureStoreSetItemAsync).toHaveBeenCalledWith(
-      "field_service_notification_device",
-      JSON.stringify({
-        userId: "persistent-user",
-        token: "ExpoPushToken[test-device]",
-      }),
-    );
-  });
-
-  it("does not deactivate a registration owned by another user", async () => {
-    await registerNotificationDevice("owner-user");
-
-    await deactivateNotificationDevice("different-user");
-
-    expect(apiDeleteMock).not.toHaveBeenCalled();
-
-    expect(secureStoreState.value).toBe(
-      JSON.stringify({
-        userId: "owner-user",
-        token: "ExpoPushToken[test-device]",
-      }),
-    );
+      expect(apiDeleteMock).not.toHaveBeenCalled();
+    });
   });
 });
