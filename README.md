@@ -2,7 +2,7 @@
 
 An offline-first field service management application designed for technicians, engineers, and field teams working in environments where connectivity cannot always be guaranteed.
 
-The project explores production-oriented mobile and backend engineering through real-world workflows, including job management, authentication, offline persistence, synchronization, conflict resolution, and asynchronous background processing.
+The project explores production-oriented mobile and backend engineering through real-world workflows, including authentication, job management, offline persistence, synchronization, conflict resolution, push notifications, and asynchronous background processing.
 
 **Status:** Active development
 
@@ -31,8 +31,7 @@ The goal is to build a reliable foundation where users can access and update job
 
 ### Job Management
 
-- Authenticated job listing
-- Job details
+- Authenticated job listing and details
 - Job lifecycle management
 - Job status updates
 - Server-side job ownership enforcement
@@ -51,35 +50,44 @@ The goal is to build a reliable foundation where users can access and update job
 - Version-aware conflict detection
 - Conflict resolution
 
-### Notification Infrastructure
+### Notification System
 
-- Notification persistence and retrieval APIs
-- Unread notification count
+- Persistent notification inbox
+- Unread notification counts
 - Mark-one and mark-all-as-read operations
-- Device token registration and deactivation
-- Redis and BullMQ-based background processing
-- Notification dispatching and delivery-processing infrastructure
-- Retry and failure handling
+- Expo push-token registration and deactivation
+- Pending device-token deactivation retries
+- Foreground notification handling
+- Navigation from notification interactions to relevant jobs
+- Job status-change notification events
+- Scheduled job reminders
+- Configurable overdue detection with a grace period
+- Durable notification outbox processing
+- Redis and BullMQ-based background delivery
+- Expo push-ticket and receipt reconciliation
+- Retry handling and dead-letter queue management
+- Administrative dead-letter inspection and recovery
 
-The mobile notification experience and end-to-end push-provider delivery workflow remain under development.
+Push notification delivery has been verified on a physical Android device.
 
 ## Technology Stack
 
-| Area              | Technologies                             |
-| ----------------- | ---------------------------------------- |
-| Mobile            | React Native, Expo, TypeScript           |
-| Navigation        | Expo Router                              |
-| State management  | Zustand                                  |
-| Local persistence | Expo SQLite                              |
-| Secure storage    | Expo SecureStore                         |
-| Backend           | Node.js, Express, TypeScript             |
-| Database          | MongoDB, Mongoose                        |
-| Background jobs   | BullMQ                                   |
-| Queue storage     | Redis                                    |
-| Authentication    | JWT, bcryptjs, Google Identity           |
-| API documentation | OpenAPI, Swagger                         |
-| Testing           | Vitest, Supertest, MongoDB Memory Server |
-| Development       | Git, GitHub, Docker                      |
+| Area               | Technologies                             |
+| ------------------ | ---------------------------------------- |
+| Mobile             | React Native, Expo, TypeScript           |
+| Navigation         | Expo Router                              |
+| State management   | Zustand                                  |
+| Local persistence  | Expo SQLite                              |
+| Secure storage     | Expo SecureStore                         |
+| Backend            | Node.js, Express, TypeScript             |
+| Database           | MongoDB, Mongoose                        |
+| Background jobs    | BullMQ                                   |
+| Queue storage      | Redis                                    |
+| Push notifications | Expo Notifications                       |
+| Authentication     | JWT, bcryptjs, Google Identity           |
+| API documentation  | OpenAPI, Swagger                         |
+| Testing            | Vitest, Supertest, MongoDB Memory Server |
+| Development        | Git, GitHub, Docker                      |
 
 ## Architecture
 
@@ -88,6 +96,12 @@ The application follows a layered architecture.
 The mobile application communicates with the backend through an authenticated REST API. Local repositories provide a persistence boundary between application workflows and storage. The synchronization layer coordinates local mutations with the server.
 
 The backend owns authentication, authorization, job persistence, synchronization endpoints, and asynchronous notification processing.
+
+Notification processing is separated into dedicated background processes:
+
+1. The API handles application requests and records durable notification events.
+2. The dispatcher processes pending events, schedules reminders and overdue events, and enqueues notification deliveries.
+3. The notification worker processes queued deliveries, communicates with Expo, and handles delivery reconciliation and failures.
 
 See [Architecture](docs/ARCHITECTURE.md) for details.
 
@@ -116,7 +130,7 @@ field-service-app/
 - Redis
 - Docker (recommended for local Redis)
 - Expo development environment
-- Android Studio / Android emulator or a compatible device
+- Android Studio / Android emulator or a compatible physical device
 
 ### Backend Setup
 
@@ -131,7 +145,7 @@ Create an environment file based on the environment example:
 cp .env.example .env
 ```
 
-Configure the required environment variables:
+Configure the required environment variables. For example:
 
 ```env
 PORT=5000
@@ -139,39 +153,42 @@ MONGODB_URI=mongodb://127.0.0.1:27017/field-service
 JWT_SECRET=replace-with-a-secure-secret
 GOOGLE_CLIENT_ID=your-google-client-id
 REDIS_URL=redis://127.0.0.1:6380
+JOB_OVERDUE_GRACE_MINUTES=30
 ```
 
 Use the actual environment-variable names defined by the current application configuration. Never commit real secrets.
 
-Start the API:
+MongoDB and Redis must be running before starting the backend processes.
+
+### Start the Backend Processes
+
+Run each process in a separate terminal from `apps/api`.
+
+**1. HTTP API**
 
 ```bash
 npm run dev
 ```
+
+**2. Notification dispatcher**
+
+```bash
+npm run dispatcher:dev
+```
+
+**3. Notification worker**
+
+```bash
+npm run notification:worker:dev
+```
+
+The dispatcher and worker are independent of the HTTP API process. Both require access to MongoDB and Redis.
 
 The health endpoint is available at:
 
 ```text
 GET http://localhost:5000/health
 ```
-
-### Background Notification Dispatcher
-
-The notification dispatcher is a separate process from the HTTP API.
-
-Start it using:
-
-```bash
-npm run dispatcher
-```
-
-For development:
-
-```bash
-npm run dispatcher:dev
-```
-
-Redis must be available before starting the dispatcher.
 
 ### Mobile Setup
 
@@ -227,8 +244,11 @@ Key engineering concerns include:
 - Idempotent distributed mutations
 - Concurrent update handling
 - Authentication session security
-- Background job processing
+- Durable event processing
+- Asynchronous background job processing
+- Push notification delivery and reconciliation
 - Retry and failure recovery
+- Dead-letter queue management
 - Clear separation of responsibilities
 - Automated testing and maintainability
 
@@ -236,9 +256,9 @@ Key engineering concerns include:
 
 The project is actively evolving.
 
-Implemented foundations include authentication, job management, local persistence, synchronization, conflict handling, and backend notification infrastructure.
+Implemented foundations include authentication, job management, local persistence, synchronization, conflict handling, and the mobile and backend notification workflows.
 
-The remaining work includes completing the mobile notification experience, push-provider integration and reconciliation, and additional field-device capabilities.
+Push notification delivery has been verified on a physical Android device. Further development can focus on expanding field-device capabilities, operational observability, and additional production-readiness improvements.
 
 For current implementation status, see:
 
