@@ -56,7 +56,6 @@ export default function JobsScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const lastRunMetrics = useSyncStore((state) => state.lastRunMetrics);
 
   // Notification
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
@@ -107,13 +106,18 @@ export default function JobsScreen() {
   }, []);
 
   useEffect(() => {
-    if (!lastRunMetrics) {
-      return;
-    }
+    const unsubscribe = useSyncStore.subscribe((state, previousState) => {
+      if (
+        state.lastRunMetrics &&
+        state.lastRunMetrics !== previousState.lastRunMetrics
+      ) {
+        // Refresh when the external Zustand store reports a completed sync.
+        void reloadJobsFromLocal();
+      }
+    });
 
-    // Refresh the visible list after automatic synchronization completes.
-    void reloadJobsFromLocal();
-  }, [lastRunMetrics, reloadJobsFromLocal]);
+    return unsubscribe;
+  }, [reloadJobsFromLocal]);
 
   useFocusEffect(
     useCallback(() => {

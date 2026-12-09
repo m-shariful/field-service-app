@@ -2,7 +2,7 @@ import {
   isNotificationDeviceRegistered,
   registerNotificationDevice,
 } from "@/features/notifications/services/notification-device.service";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -28,30 +28,39 @@ export function PushNotificationSetup() {
 
   const [status, setStatus] = useState<SetupStatus>("loading");
 
-  const refreshRegistrationState = useCallback(async () => {
+  useEffect(() => {
     if (!user) {
-      setStatus("idle");
       return;
     }
 
-    try {
-      const registered = await isNotificationDeviceRegistered(user.id);
+    let active = true;
 
-      if (registered) {
-        setStatus("registered");
-        return;
-      }
+    isNotificationDeviceRegistered(user.id)
+      .then((registered) => {
+        if (!active) {
+          return;
+        }
 
-      setStatus(sessionMode === "offline" ? "offline" : "idle");
-    } catch (error) {
-      console.warn("Could not check notification registration:", error);
-      setStatus("error");
-    }
+        if (registered) {
+          setStatus("registered");
+          return;
+        }
+
+        setStatus(sessionMode === "offline" ? "offline" : "idle");
+      })
+      .catch((error) => {
+        if (!active) {
+          return;
+        }
+
+        console.warn("Could not check notification registration:", error);
+        setStatus("error");
+      });
+
+    return () => {
+      active = false;
+    };
   }, [user, sessionMode]);
-
-  useEffect(() => {
-    void refreshRegistrationState();
-  }, [refreshRegistrationState]);
 
   const handleEnable = async () => {
     if (!user) {

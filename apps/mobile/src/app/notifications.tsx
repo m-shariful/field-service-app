@@ -366,7 +366,7 @@ export default function NotificationsScreen() {
               <Text style={styles.emptyIconText}>✓</Text>
             </View>
 
-            <Text style={styles.emptyTitle}>You're all caught up</Text>
+            <Text style={styles.emptyTitle}>You&apos;re all caught up</Text>
             <Text style={styles.emptyDescription}>
               New job updates and reminders will appear here.
             </Text>
@@ -385,7 +385,7 @@ export default function NotificationsScreen() {
               <Text style={styles.loadMoreText}>Load more</Text>
             </Pressable>
           ) : notifications.length > 0 ? (
-            <Text style={styles.endMessage}>You're all caught up.</Text>
+            <Text style={styles.endMessage}>You&apos;re all caught up.</Text>
           ) : null
         }
       />
