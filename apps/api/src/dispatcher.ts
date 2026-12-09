@@ -8,6 +8,7 @@ import {
 
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
+import { validateEnvironment } from "./config/env";
 import { processPendingJobNotificationEvents } from "./notifications/services/notification-job-event.service";
 import { dispatchPendingNotifications } from "./notifications/services/notification-outbox.service";
 import { scheduleOverdueJobEvents } from "./notifications/services/notification-overdue.service";
@@ -44,6 +45,8 @@ function logError(event: string, error: unknown): void {
 }
 
 async function main(): Promise<void> {
+  validateEnvironment("dispatcher");
+
   const intervalMs = readPositiveInteger(
     process.env.NOTIFICATION_DISPATCH_INTERVAL_MS,
     DEFAULT_INTERVAL_MS,

@@ -3,6 +3,7 @@ import "./config/dns";
 
 import mongoose from "mongoose";
 import { connectToDatabase } from "./config/db";
+import { validateEnvironment } from "./config/env";
 import { deliverExpoPushNotification } from "./notifications/services/expo-push.service";
 import { reconcileFailedNotificationJobs } from "./notifications/services/notification-dead-letter-reconciliation.service";
 import { createNotificationQueue } from "./queues/notification.queue";
@@ -127,6 +128,8 @@ async function main(): Promise<void> {
   };
 
   try {
+    validateEnvironment("worker");
+
     await connectToDatabase();
 
     queue = createNotificationQueue();

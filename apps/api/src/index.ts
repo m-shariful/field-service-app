@@ -6,10 +6,8 @@ import mongoose from "mongoose";
 import type { Server } from "node:http";
 import app from "./app";
 import { connectToDatabase } from "./config/db";
+import { validateEnvironment } from "./config/env";
 import { createNotificationQueue } from "./queues/notification.queue";
-
-const PORT = Number(process.env.PORT) || 5000;
-const REDIS_URL = process.env.REDIS_URL?.trim() || "redis://127.0.0.1:6379";
 
 function logError(event: string, error: unknown): void {
   console.error(
@@ -104,9 +102,10 @@ async function main(): Promise<void> {
   };
 
   try {
+    const config = validateEnvironment("api");
     await connectToDatabase();
 
-    redis = new Redis(REDIS_URL, {
+    redis = new Redis(config.redisUrl, {
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       enableReadyCheck: true,
@@ -130,12 +129,12 @@ async function main(): Promise<void> {
     };
 
     await new Promise<void>((resolve, reject) => {
-      server = app.listen(PORT, () => {
+      server = app.listen(config.port!, () => {
         console.info(
           JSON.stringify({
             level: "info",
             event: "api.server.ready",
-            port: PORT,
+            port: config.port!,
             occurredAt: new Date().toISOString(),
           }),
         );
