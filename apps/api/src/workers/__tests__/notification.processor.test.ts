@@ -125,8 +125,21 @@ describe("notification processor", () => {
     );
   });
 
-  it("throws an unrecoverable error when delivery permanently fails", async () => {
+  it("schedules receipt reconciliation before marking a partial delivery as terminal", async () => {
     mocks.processNotificationDelivery.mockResolvedValue("failed");
+
+    mocks.findOne.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({
+        deliveryStatus: "failed",
+        providerTickets: [
+          {
+            ticketId: "ticket-accepted-before-failure",
+            status: "pending",
+          },
+        ],
+      }),
+    });
 
     const processor = createNotificationProcessor(
       deliver,
@@ -140,8 +153,15 @@ describe("notification processor", () => {
       message: `NOTIFICATION_DELIVERY_TERMINAL_FAILURE: ${notificationId}`,
     });
 
-    expect(mocks.findOne).not.toHaveBeenCalled();
-    expect(scheduleReceiptCheck).not.toHaveBeenCalled();
+    expect(mocks.findOne).toHaveBeenCalledWith({
+      id: notificationId,
+    });
+
+    expect(scheduleReceiptCheck).toHaveBeenCalledWith(
+      notificationId,
+      0,
+      15 * 60 * 1000,
+    );
   });
 
   it("does not schedule receipt checks when no pending tickets exist", async () => {
@@ -272,5 +292,36 @@ describe("notification processor", () => {
     await expect(
       processor(createJob("notification.unsupported")),
     ).rejects.toThrow("UNSUPPORTED_NOTIFICATION_JOB");
+  });
+
+  it("does not schedule receipt checks for failed delivery without pending tickets", async () => {
+    mocks.processNotificationDelivery.mockResolvedValue("failed");
+
+    mocks.findOne.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({
+        deliveryStatus: "failed",
+        providerTickets: [
+          {
+            ticketId: "ticket-failed",
+            status: "error",
+          },
+        ],
+      }),
+    });
+
+    const processor = createNotificationProcessor(
+      deliver,
+      scheduleReceiptCheck,
+    );
+
+    await expect(
+      processor(createJob(NOTIFICATION_JOB_NAMES.DELIVER)),
+    ).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    });
+
+    expect(mocks.findOne).toHaveBeenCalledOnce();
+    expect(scheduleReceiptCheck).not.toHaveBeenCalled();
   });
 });

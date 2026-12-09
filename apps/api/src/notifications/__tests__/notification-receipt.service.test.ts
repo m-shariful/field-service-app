@@ -30,7 +30,7 @@ function createNotification(
   providerTickets: Array<{
     ticketId: string;
     deviceToken: string;
-    status: "pending" | "ok" | "error";
+    status: "pending" | "ok" | "error" | "unavailable";
     errorCode?: string | null;
     errorMessage?: string | null;
     receiptCheckedAt?: Date | null;
@@ -295,7 +295,7 @@ describe("reconcileNotificationReceipts", () => {
     expect(mocks.updateOne).not.toHaveBeenCalled();
   });
 
-  it("marks receipt_unavailable when the maximum retry attempts are exhausted", async () => {
+  it("marks pending tickets unavailable when the maximum retry attempts are exhausted", async () => {
     const notification = createNotification([
       {
         ticketId: "ticket-1",
@@ -317,10 +317,26 @@ describe("reconcileNotificationReceipts", () => {
     expect(result).toEqual({
       status: "receipt_unavailable",
       checked: 0,
-      pending: 1,
+      pending: 0,
     });
 
     expect(scheduleNextCheck).not.toHaveBeenCalled();
+
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      { id: notificationId },
+      {
+        $set: {
+          "providerTickets.$[ticket].status": "unavailable",
+          "providerTickets.$[ticket].receiptCheckedAt": expect.any(Date),
+          "providerTickets.$[ticket].errorCode": "EXPO_RECEIPT_UNAVAILABLE",
+          "providerTickets.$[ticket].errorMessage":
+            "Expo receipt was not available within the reconciliation window.",
+        },
+      },
+      {
+        arrayFilters: [{ "ticket.status": "pending" }],
+      },
+    );
 
     expect(mocks.updateOne).toHaveBeenCalledWith(
       {
@@ -332,6 +348,49 @@ describe("reconcileNotificationReceipts", () => {
           deliveryStatus: "receipt_unavailable",
         },
       },
+    );
+  });
+
+  it("keeps failed notification status when pending receipts become unavailable", async () => {
+    const notification = {
+      ...createNotification([
+        {
+          ticketId: "ticket-1",
+          deviceToken: "device-token-1",
+          status: "pending",
+        },
+      ]),
+      deliveryStatus: "failed",
+    };
+
+    mockFindOneResults([notification, notification]);
+    mocks.getExpoPushReceipts.mockResolvedValue({});
+
+    const result = await reconcileNotificationReceipts(notificationId, {
+      checkAttempt: 95,
+      scheduleNextCheck: vi.fn(),
+    });
+
+    expect(result).toEqual({
+      status: "receipt_unavailable",
+      checked: 0,
+      pending: 0,
+    });
+
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      { id: notificationId },
+      expect.any(Object),
+      {
+        arrayFilters: [{ "ticket.status": "pending" }],
+      },
+    );
+
+    expect(mocks.updateOne).not.toHaveBeenCalledWith(
+      {
+        id: notificationId,
+        deliveryStatus: "accepted",
+      },
+      expect.any(Object),
     );
   });
 

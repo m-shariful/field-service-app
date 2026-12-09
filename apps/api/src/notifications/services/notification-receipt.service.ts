@@ -12,7 +12,7 @@ const MAX_RECEIPT_CHECK_ATTEMPTS = 96; // 24 hours (96 * 15 minutes)
 interface ProviderTicket {
   ticketId: string;
   deviceToken: string;
-  status: "pending" | "ok" | "error";
+  status: "pending" | "ok" | "error" | "unavailable";
   errorCode?: string | null;
   errorMessage?: string | null;
   receiptCheckedAt?: Date | null;
@@ -41,7 +41,12 @@ export interface ReceiptReconciliationResult {
 
 function getNotificationStatus(
   tickets: ProviderTicket[],
-): "receipt_confirmed" | "partially_failed" | "failed" | "pending" {
+):
+  | "receipt_confirmed"
+  | "partially_failed"
+  | "failed"
+  | "pending"
+  | "receipt_unavailable" {
   if (tickets.length === 0) {
     return "pending";
   }
@@ -58,12 +63,20 @@ function getNotificationStatus(
     (ticket) => ticket.status === "error",
   ).length;
 
+  const unavailableCount = tickets.filter(
+    (ticket) => ticket.status === "unavailable",
+  ).length;
+
   if (successfulCount === tickets.length) {
     return "receipt_confirmed";
   }
 
-  if (successfulCount > 0 && failedCount > 0) {
+  if (successfulCount > 0) {
     return "partially_failed";
+  }
+
+  if (unavailableCount > 0 && failedCount === 0) {
+    return "receipt_unavailable";
   }
 
   return "failed";
@@ -221,22 +234,63 @@ export async function reconcileNotificationReceipts(
         RECEIPT_RETRY_DELAY_MS,
       );
     } else {
+      const receiptCheckedAt = new Date();
+
       await NotificationModel.updateOne(
         {
           id: notificationId,
-          deliveryStatus: "accepted",
         },
         {
           $set: {
-            deliveryStatus: "receipt_unavailable",
+            "providerTickets.$[ticket].status": "unavailable",
+            "providerTickets.$[ticket].receiptCheckedAt": receiptCheckedAt,
+            "providerTickets.$[ticket].errorCode": "EXPO_RECEIPT_UNAVAILABLE",
+            "providerTickets.$[ticket].errorMessage":
+              "Expo receipt was not available within the reconciliation window.",
           },
+        },
+        {
+          arrayFilters: [
+            {
+              "ticket.status": "pending",
+            },
+          ],
         },
       );
 
+      const finalStatus = getNotificationStatus(
+        updatedTickets.map((ticket) =>
+          ticket.status === "pending"
+            ? {
+                ...ticket,
+                status: "unavailable" as const,
+                errorCode: "EXPO_RECEIPT_UNAVAILABLE",
+                errorMessage:
+                  "Expo receipt was not available within the reconciliation window.",
+                receiptCheckedAt,
+              }
+            : ticket,
+        ),
+      );
+
+      if (notification.deliveryStatus === "accepted") {
+        await NotificationModel.updateOne(
+          {
+            id: notificationId,
+            deliveryStatus: "accepted",
+          },
+          {
+            $set: {
+              deliveryStatus: finalStatus,
+            },
+          },
+        );
+      }
+
       return {
-        status: "receipt_unavailable",
+        status: finalStatus,
         checked,
-        pending: pendingCount,
+        pending: 0,
       };
     }
   }

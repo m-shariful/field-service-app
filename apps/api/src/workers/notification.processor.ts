@@ -36,13 +36,11 @@ export function createNotificationProcessor(
 
       console.log(`[Notification Processor] ${notificationId}: ${result}`);
 
-      if (result === "failed") {
-        throw new UnrecoverableError(
-          `NOTIFICATION_DELIVERY_TERMINAL_FAILURE: ${notificationId}`,
-        );
-      }
-
-      if (result === "accepted" || result === "already_processed") {
+      if (
+        result === "failed" ||
+        result === "accepted" ||
+        result === "already_processed"
+      ) {
         const notification = await NotificationModel.findOne({
           id: notificationId,
         })
@@ -54,13 +52,24 @@ export function createNotificationProcessor(
             (ticket) => ticket.status === "pending",
           ) ?? false;
 
-        if (notification?.deliveryStatus === "accepted" && hasPendingTickets) {
+        const expectedStatus = result === "failed" ? "failed" : "accepted";
+
+        if (
+          notification?.deliveryStatus === expectedStatus &&
+          hasPendingTickets
+        ) {
           await scheduleReceiptCheck(
             notificationId,
             0,
             INITIAL_RECEIPT_CHECK_DELAY_MS,
           );
         }
+      }
+
+      if (result === "failed") {
+        throw new UnrecoverableError(
+          `NOTIFICATION_DELIVERY_TERMINAL_FAILURE: ${notificationId}`,
+        );
       }
 
       return;

@@ -20,7 +20,7 @@ export type NotificationDeliveryStatus =
 export interface NotificationProviderTicket {
   ticketId: string;
   deviceToken: string;
-  status: "pending" | "ok" | "error";
+  status: "pending" | "ok" | "error" | "unavailable";
   errorCode?: string | null;
   errorMessage?: string | null;
   receiptCheckedAt?: Date | null;
@@ -192,7 +192,7 @@ const notificationSchema = new Schema<Notification>(
           },
           status: {
             type: String,
-            enum: ["pending", "ok", "error"],
+            enum: ["pending", "ok", "error", "unavailable"],
             required: true,
           },
           receiptCheckedAt: {
