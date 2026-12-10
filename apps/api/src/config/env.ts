@@ -6,6 +6,7 @@ interface EnvironmentConfig {
   mongodbUri: string;
   redisUrl: string;
   jwtSecret?: string;
+  corsOrigins: string[];
 }
 
 function requiredString(name: string): string {
@@ -62,10 +63,30 @@ export function validateEnvironment(role: ProcessRole): EnvironmentConfig {
   validateMongoUri(mongodbUri);
   validateRedisUrl(redisUrl);
 
+  const corsOrigins = (process.env.CORS_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  for (const origin of corsOrigins) {
+    let url: URL;
+
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error(`Invalid CORS origin: ${origin}`);
+    }
+
+    if (!["http:", "https:"].includes(url.protocol) || url.origin !== origin) {
+      throw new Error(`Invalid CORS origin: ${origin}`);
+    }
+  }
+
   const config: EnvironmentConfig = {
     role,
     mongodbUri,
     redisUrl,
+    corsOrigins,
   };
 
   if (role === "api") {
