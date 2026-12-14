@@ -6,7 +6,8 @@ export type RefreshSessionRevokeReason =
   | "IDLE_TIMEOUT"
   | "ABSOLUTE_TIMEOUT"
   | "REUSE_DETECTED"
-  | "USER_REMOVED";
+  | "USER_REMOVED"
+  | "ROTATION_ABORTED";
 
 export interface RefreshSession {
   id: string;
@@ -92,6 +93,7 @@ const refreshSessionSchema = new Schema<RefreshSession>(
         "ABSOLUTE_TIMEOUT",
         "REUSE_DETECTED",
         "USER_REMOVED",
+        "ROTATION_ABORTED",
       ],
       default: null,
     },

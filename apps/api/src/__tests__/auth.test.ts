@@ -239,6 +239,49 @@ describe("POST /api/auth/refresh", () => {
     );
   });
 
+  it("revokes the token family when the same refresh token is used concurrently", async () => {
+    const registerResponse = await request(app)
+      .post("/api/auth/register")
+      .send({
+        name: "Concurrent Refresh User",
+        email: "concurrent-refresh@example.com",
+        password: "password123",
+      });
+
+    expect(registerResponse.status).toBe(201);
+
+    const userId = registerResponse.body.data.user.id;
+    const refreshToken = registerResponse.body.data.refreshToken;
+
+    const [firstResponse, secondResponse] = await Promise.all([
+      request(app).post("/api/auth/refresh").send({ refreshToken }),
+      request(app).post("/api/auth/refresh").send({ refreshToken }),
+    ]);
+
+    const responses = [firstResponse, secondResponse];
+
+    expect(
+      responses.filter((response) => response.status === 200),
+    ).toHaveLength(1);
+    expect(
+      responses.filter((response) => response.status === 401),
+    ).toHaveLength(1);
+
+    const sessions = await RefreshSessionModel.find({ userId });
+
+    // Both requests may create a replacement before the
+    // atomic compare-and-set. Every session must be revoked.
+    expect(sessions.length).toBeGreaterThanOrEqual(2);
+    expect(sessions.every((session) => !!session.revokedAt)).toBe(true);
+
+    expect(
+      sessions.every(
+        (session) =>
+          session.cleanupAt?.getTime() === session.expiresAt.getTime(),
+      ),
+    ).toBe(true);
+  });
+
   it("rejects an invalid refresh token", async () => {
     const response = await request(app).post("/api/auth/refresh").send({
       refreshToken: "invalid-refresh-token",

@@ -166,7 +166,7 @@ async function createSessionTokens(user: AuthUser) {
 
 async function revokeRefreshSession(
   sessionId: string,
-  reason: "LOGOUT" | "IDLE_TIMEOUT" | "ABSOLUTE_TIMEOUT",
+  reason: "LOGOUT" | "IDLE_TIMEOUT" | "ABSOLUTE_TIMEOUT" | "ROTATION_ABORTED",
   cleanupAt: Date,
 ): Promise<void> {
   const result = await RefreshSessionModel.updateOne(
@@ -534,35 +534,56 @@ export async function refreshSession(refreshToken: string) {
   );
 
   if (!rotated) {
-    /**
-     * Another request won the race.
-     *
-     * The original refresh token has therefore
-     * been concurrently reused.
-     *
-     * Revoke the entire family.
-     */
-    authDebug("CONCURRENT_REFRESH_DETECTED", {
+    // Re-read the old session to identify why the
+    // atomic rotation failed.
+    const currentSession = await RefreshSessionModel.findById(session._id)
+      .select("revokeReason")
+      .lean();
+
+    if (currentSession?.revokeReason === "ROTATED") {
+      // Another refresh request won. The old token
+      // has now been reused, so revoke the whole family.
+      authDebug("CONCURRENT_REFRESH_DETECTED", {
+        userId: session.userId,
+        familyId: session.familyId,
+        sessionId: session.id,
+        replacementSessionId: replacement.sessionId,
+      });
+
+      await revokeRefreshTokenFamily(
+        session.userId,
+        session.familyId,
+        "REUSE_DETECTED",
+        session.expiresAt,
+      );
+
+      console.warn("Concurrent refresh/reuse detected:", {
+        userId: session.userId,
+        familyId: session.familyId,
+        sessionId: session.id,
+      });
+
+      throw new Error("REFRESH_TOKEN_REUSED");
+    }
+
+    // The old session was revoked for another reason
+    // (for example, a concurrent logout). Do not label
+    // that event as token reuse.
+    await revokeRefreshSession(
+      replacement.sessionId,
+      "ROTATION_ABORTED",
+      session.expiresAt,
+    );
+
+    authDebug("REFRESH_ROTATION_ABORTED", {
       userId: session.userId,
       familyId: session.familyId,
       sessionId: session.id,
       replacementSessionId: replacement.sessionId,
+      currentRevokeReason: currentSession?.revokeReason ?? null,
     });
 
-    await revokeRefreshTokenFamily(
-      session.userId,
-      session.familyId,
-      "REUSE_DETECTED",
-      session.expiresAt, // cleanup at the original absolute expiry
-    );
-
-    console.warn("Concurrent refresh/reuse detected:", {
-      userId: session.userId,
-      familyId: session.familyId,
-      sessionId: session.id,
-    });
-
-    throw new Error("REFRESH_TOKEN_REUSED");
+    throw new Error("INVALID_REFRESH_TOKEN");
   }
 
   authDebug("REFRESH_SESSION_ROTATED", {
