@@ -75,7 +75,7 @@ const jobSchema = new Schema<Job>(
     userId: {
       type: String,
       required: true,
-      index: true,
+      // index: true,
     },
     title: {
       type: String,
@@ -122,6 +122,12 @@ const jobSchema = new Schema<Job>(
     versionKey: false,
   },
 );
+
+// User job listing and soft-delete filtering.
+jobSchema.index({ userId: 1, deletedAt: 1 });
+
+// Incremental offline sync pagination.
+jobSchema.index({ userId: 1, updatedAt: 1, id: 1 });
 
 jobSchema.index({ status: 1, deletedAt: 1 });
 

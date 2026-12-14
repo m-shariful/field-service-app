@@ -46,13 +46,13 @@ const refreshSessionSchema = new Schema<RefreshSession>(
     userId: {
       type: String,
       required: true,
-      index: true,
+      // index: true,
     },
 
     familyId: {
       type: String,
       required: true,
-      index: true,
+      // index: true,
     },
 
     tokenHash: {

@@ -18,7 +18,8 @@
     "notification:worker:dev": "tsx watch src/notification-worker.ts",
     "notification:push-test": "tsx src/scripts/create-push-test-notification.ts",
     "grant:admin": "tsx src/scripts/grant-admin-role.ts",
-    "migrate:job-versions": "tsx src/scripts/migrate-job-versions.ts"
+    "migrate:job-versions": "tsx src/scripts/migrate-job-versions.ts",
+    "migrate:indexes": "tsx src/scripts/migrate-indexes.ts"
   },
   "keywords": [],
   "author": "",

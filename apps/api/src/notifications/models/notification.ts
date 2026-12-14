@@ -78,7 +78,7 @@ const notificationSchema = new Schema<Notification>(
     userId: {
       type: String,
       required: true,
-      index: true,
+      // index: true,
     },
 
     type: {
@@ -250,17 +250,19 @@ const notificationSchema = new Schema<Notification>(
   },
 );
 
-// Efficiently retrieve a user's notification history.
+// Notification history with stable cursor pagination.
 notificationSchema.index({
   userId: 1,
   createdAt: -1,
+  _id: -1,
 });
 
-// Efficiently retrieve unread notifications.
+// Efficient unread filtering and stable pagination.
 notificationSchema.index({
   userId: 1,
   readAt: 1,
   createdAt: -1,
+  _id: -1,
 });
 
 // A given event should produce at most one notification per user.
