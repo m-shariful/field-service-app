@@ -13,6 +13,7 @@ import { processPendingJobNotificationEvents } from "./notifications/services/no
 import { dispatchPendingNotifications } from "./notifications/services/notification-outbox.service";
 import { scheduleOverdueJobEvents } from "./notifications/services/notification-overdue.service";
 import { createNotificationQueue } from "./queues/notification.queue";
+import { closeResources } from "./utils/close-resources";
 
 const DEFAULT_INTERVAL_MS = 5_000;
 const DEFAULT_BATCH_SIZE = 25;
@@ -200,11 +201,40 @@ async function main(): Promise<void> {
         stopping = true;
         wakeDelay?.();
 
-        // Let the active cycle finish before closing dependencies.
-        await runLoopPromise;
+        let shutdownFailed = false;
 
-        await queue?.close();
-        await mongoose.disconnect();
+        // Finish the active dispatch cycle before closing dependencies.
+        try {
+          await runLoopPromise;
+        } catch (error) {
+          shutdownFailed = true;
+          logError("notification.dispatcher.run_loop_shutdown_failed", error);
+        }
+
+        // Always attempt to close every dependency, even if one fails.
+        const resourcesClosed = await closeResources(
+          [
+            {
+              name: "notification.dispatcher.queue",
+              close: async () => {
+                await queue?.close();
+              },
+            },
+            {
+              name: "notification.dispatcher.database",
+              close: () => mongoose.disconnect(),
+            },
+          ],
+          (name, error) => logError(`${name}_close_failed`, error),
+        );
+
+        if (!resourcesClosed) {
+          shutdownFailed = true;
+        }
+
+        if (shutdownFailed) {
+          throw new Error("NOTIFICATION_DISPATCHER_SHUTDOWN_INCOMPLETE");
+        }
 
         console.info(
           JSON.stringify({
