@@ -282,6 +282,42 @@ describe("POST /api/jobs", () => {
       },
     });
   });
+
+  it("rejects server-controlled fields during job creation", async () => {
+    const { accesstoken } = await createTestUser(
+      "Mass Assignment User",
+      "mass-assignment-create@example.com",
+    );
+
+    const response = await request(app)
+      .post("/api/jobs")
+      .set("Authorization", `Bearer ${accesstoken}`)
+      .send({
+        title: "Attempted Privilege Assignment",
+        scheduledAt: "2026-09-20T10:00:00+06:00",
+        location: "Rajshahi",
+        priority: "high",
+        userId: "another-user-id",
+        status: "completed",
+        version: 99,
+        deletedAt: "2026-09-20T10:00:00.000Z",
+        notificationEvents: [],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    expect(response.body.error.details).toMatchObject({
+      userId: "Unexpected field",
+      status: "Unexpected field",
+      version: "Unexpected field",
+      deletedAt: "Unexpected field",
+      notificationEvents: "Unexpected field",
+    });
+
+    expect(
+      await JobModel.findOne({ title: "Attempted Privilege Assignment" }),
+    ).toBeNull();
+  });
 });
 
 // Update job status
@@ -528,6 +564,91 @@ describe("PATCH /api/jobs/:id/status", () => {
         },
       },
     });
+  });
+
+  it("rejects server-controlled fields during status updates", async () => {
+    const { user, accesstoken } = await createTestUser(
+      "Mass Assignment Update",
+      "mass-assignment-update@example.com",
+    );
+
+    await JobModel.create({
+      id: "job-mass-assignment-update",
+      userId: user.id,
+      title: "Protected Update",
+      scheduledAt: "2026-09-20T10:00:00+06:00",
+      location: "Rajshahi",
+      status: "scheduled",
+      priority: "high",
+    });
+
+    const response = await request(app)
+      .patch("/api/jobs/job-mass-assignment-update/status")
+      .set("Authorization", `Bearer ${accesstoken}`)
+      .send({
+        status: "in_progress",
+        baseVersion: 1,
+        userId: "another-user-id",
+        version: 99,
+        deletedAt: "2026-09-20T10:00:00.000Z",
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    expect(response.body.error.details).toMatchObject({
+      userId: "Unexpected field",
+      version: "Unexpected field",
+      deletedAt: "Unexpected field",
+    });
+
+    const savedJob = await JobModel.findOne({
+      id: "job-mass-assignment-update",
+    }).lean();
+
+    expect(savedJob?.status).toBe("scheduled");
+    expect(savedJob?.version).toBe(1);
+  });
+});
+
+describe("DELETE /api/jobs/:id input validation", () => {
+  it("rejects unexpected fields in delete requests", async () => {
+    const { user, accesstoken } = await createTestUser(
+      "Mass Assignment Delete",
+      "mass-assignment-delete@example.com",
+    );
+
+    await JobModel.create({
+      id: "job-mass-assignment-delete",
+      userId: user.id,
+      title: "Protected Delete",
+      scheduledAt: "2026-09-20T10:00:00+06:00",
+      location: "Rajshahi",
+      status: "scheduled",
+      priority: "high",
+    });
+
+    const response = await request(app)
+      .delete("/api/jobs/job-mass-assignment-delete")
+      .set("Authorization", `Bearer ${accesstoken}`)
+      .send({
+        baseVersion: 1,
+        userId: "another-user-id",
+        deletedAt: "2026-09-20T10:00:00.000Z",
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    expect(response.body.error.details).toMatchObject({
+      userId: "Unexpected field",
+      deletedAt: "Unexpected field",
+    });
+
+    const savedJob = await JobModel.findOne({
+      id: "job-mass-assignment-delete",
+    }).lean();
+
+    expect(savedJob?.deletedAt).toBeFalsy();
+    expect(savedJob?.version).toBe(1);
   });
 });
 

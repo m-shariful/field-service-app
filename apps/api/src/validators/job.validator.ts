@@ -1,6 +1,7 @@
 import type { JobPriority, JobStatus } from "../models/job";
 
 const JOB_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
+const JOB_STATUSES = ["scheduled", "in_progress", "completed"] as const;
 
 interface CreateJobInput {
   id?: string;
@@ -10,28 +11,49 @@ interface CreateJobInput {
   priority: JobPriority;
 }
 
-interface ValidationResult {
+interface ValidationResult<T> {
   success: boolean;
   errors: Record<string, string>;
-  data?: CreateJobInput;
+  data?: T;
 }
 
-export function validateCreateJobInput(input: unknown): ValidationResult {
-  const errors: Record<string, string> = {};
-
+function validateObjectBody(
+  input: unknown,
+  allowedFields: readonly string[],
+): { body?: Record<string, unknown>; errors: Record<string, string> } {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return {
-      success: false,
-      errors: {
-        body: "Request body must be an object",
-      },
+      errors: { body: "Request body must be an object" },
     };
   }
 
   const body = input as Record<string, unknown>;
+  const errors: Record<string, string> = {};
 
-  // Learning: Validate at the HTTP boundary before data reaches
-  // the service/database layer.
+  for (const field of Object.keys(body)) {
+    if (!allowedFields.includes(field)) {
+      errors[field] = "Unexpected field";
+    }
+  }
+
+  return { body, errors };
+}
+
+export function validateCreateJobInput(
+  input: unknown,
+): ValidationResult<CreateJobInput> {
+  const { body, errors } = validateObjectBody(input, [
+    "id",
+    "title",
+    "scheduledAt",
+    "location",
+    "priority",
+  ]);
+
+  if (!body) {
+    return { success: false, errors };
+  }
+
   if (body.id !== undefined) {
     if (typeof body.id !== "string" || !body.id.trim()) {
       errors.id = "Job id must be a non-empty string";
@@ -66,10 +88,7 @@ export function validateCreateJobInput(input: unknown): ValidationResult {
   }
 
   if (Object.keys(errors).length > 0) {
-    return {
-      success: false,
-      errors,
-    };
+    return { success: false, errors };
   }
 
   return {
@@ -85,33 +104,20 @@ export function validateCreateJobInput(input: unknown): ValidationResult {
   };
 }
 
-const JOB_STATUSES = ["scheduled", "in_progress", "completed"] as const;
-
 interface UpdateJobStatusInput {
   status: JobStatus;
   baseVersion: number;
 }
 
-export function validateUpdateJobStatusInput(input: unknown): {
-  success: boolean;
-  errors: Record<string, string>;
-  data?: UpdateJobStatusInput;
-} {
-  const errors: Record<string, string> = {};
+export function validateUpdateJobStatusInput(
+  input: unknown,
+): ValidationResult<UpdateJobStatusInput> {
+  const { body, errors } = validateObjectBody(input, ["status", "baseVersion"]);
 
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return {
-      success: false,
-      errors: {
-        body: "Request body must be an object",
-      },
-    };
+  if (!body) {
+    return { success: false, errors };
   }
 
-  const body = input as Record<string, unknown>;
-
-  // Learning: Validate the status value separately from
-  // business-rule validation such as allowed transitions.
   if (
     typeof body.status !== "string" ||
     !JOB_STATUSES.includes(body.status as JobStatus)
@@ -128,10 +134,7 @@ export function validateUpdateJobStatusInput(input: unknown): {
   }
 
   if (Object.keys(errors).length > 0) {
-    return {
-      success: false,
-      errors,
-    };
+    return { success: false, errors };
   }
 
   return {
@@ -144,22 +147,14 @@ export function validateUpdateJobStatusInput(input: unknown): {
   };
 }
 
-export function validateDeleteJobInput(input: unknown): {
-  success: boolean;
-  errors: Record<string, string>;
-  data?: { baseVersion: number };
-} {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return {
-      success: false,
-      errors: {
-        body: "Request body must be an object",
-      },
-    };
-  }
+export function validateDeleteJobInput(
+  input: unknown,
+): ValidationResult<{ baseVersion: number }> {
+  const { body, errors } = validateObjectBody(input, ["baseVersion"]);
 
-  const body = input as Record<string, unknown>;
-  const errors: Record<string, string> = {};
+  if (!body) {
+    return { success: false, errors };
+  }
 
   if (
     typeof body.baseVersion !== "number" ||
@@ -170,10 +165,7 @@ export function validateDeleteJobInput(input: unknown): {
   }
 
   if (Object.keys(errors).length > 0) {
-    return {
-      success: false,
-      errors,
-    };
+    return { success: false, errors };
   }
 
   return {
