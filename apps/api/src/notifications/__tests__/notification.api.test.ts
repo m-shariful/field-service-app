@@ -93,7 +93,23 @@ describe("Notification API", () => {
 
       expect(response.status).toBe(200);
       expect(response.body.data.items).toHaveLength(1);
-      expect(response.body.data.items[0].userId).toBe(user1.id);
+      // expect(response.body.data.items[0].userId).toBe(user1.id);
+
+      const item = response.body.data.items[0];
+
+      expect(item).toMatchObject({
+        type: "JOB_REMINDER",
+        title: "User 1 notification",
+      });
+
+      expect(item).not.toHaveProperty("userId");
+      expect(item).not.toHaveProperty("deliveryStatus");
+      expect(item).not.toHaveProperty("deliveryAttempts");
+      expect(item).not.toHaveProperty("providerTicketIds");
+      expect(item).not.toHaveProperty("providerTickets");
+      expect(item).not.toHaveProperty("dispatchLeaseToken");
+      expect(item).not.toHaveProperty("processingLeaseToken");
+      expect(item).not.toHaveProperty("dedupeKey");
     });
 
     it("supports cursor pagination", async () => {
@@ -310,8 +326,17 @@ describe("Notification API", () => {
         });
 
       expect(response.status).toBe(200);
-      expect(response.body.data.userId).toBe(user.id);
-      expect(response.body.data.token).toBe(token);
+      // expect(response.body.data.userId).toBe(user.id);
+      // expect(response.body.data.token).toBe(token);
+      expect(response.body.data).toMatchObject({
+        platform: "android",
+        provider: "expo",
+        enabled: true,
+        deviceId: "test-device-1",
+      });
+
+      expect(response.body.data).not.toHaveProperty("token");
+      expect(response.body.data).not.toHaveProperty("userId");
       expect(response.body.data.enabled).toBe(true);
     });
 

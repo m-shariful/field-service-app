@@ -22,6 +22,7 @@ import {
 import type { Response } from "express";
 import { pullJobChanges } from "../services/job-sync.service";
 import type { AuthenticatedRequest } from "../types/auth";
+import { serializeJobResponse } from "../utils/response-serializers";
 import { decodeJobSyncCursor } from "../utils/sync-cursor";
 
 function getAuthenticatedUserId(req: AuthenticatedRequest): string | undefined {
@@ -71,7 +72,10 @@ export async function listJobs(req: AuthenticatedRequest, res: Response) {
     role: req.user!.role,
   };
 
-  return sendSuccess(res, await getJobs(accessScope));
+  return sendSuccess(
+    res,
+    (await getJobs(accessScope)).map(serializeJobResponse),
+  );
 }
 
 export async function getJob(req: AuthenticatedRequest, res: Response) {
@@ -98,7 +102,7 @@ export async function getJob(req: AuthenticatedRequest, res: Response) {
     return sendError(res, "JOB_NOT_FOUND", "Job not found", 404);
   }
 
-  return sendSuccess(res, job);
+  return sendSuccess(res, serializeJobResponse(job));
 }
 
 export async function createJobController(
@@ -136,7 +140,7 @@ export async function createJobController(
         return {
           statusCode: 201,
           body: {
-            data: job,
+            data: serializeJobResponse(job),
           },
         };
       },
@@ -268,7 +272,7 @@ export async function updateJobStatusController(
         return {
           statusCode: 200,
           body: {
-            data: job,
+            data: serializeJobResponse(job),
           },
         };
       },
@@ -417,7 +421,7 @@ export async function deleteJobController(
           return {
             statusCode: 200,
             body: {
-              data: job,
+              data: serializeJobResponse(job),
             },
           };
         } catch (error) {

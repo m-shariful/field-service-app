@@ -20,7 +20,16 @@ interface JobWithTimestamps extends Job {
 //   updatedAt: string;
 // }
 
-export type JobSyncItem = Omit<Job, "deletedAt"> & {
+// export type JobSyncItem = Omit<Job, "deletedAt"> & {
+//   createdAt: string;
+//   updatedAt: string;
+//   deletedAt?: string | null;
+// };
+
+export type JobSyncItem = Omit<
+  Job,
+  "deletedAt" | "userId" | "notificationEvents"
+> & {
   createdAt: string;
   updatedAt: string;
   deletedAt?: string | null;
@@ -35,7 +44,7 @@ export interface JobSyncResult {
 function serializeJob(job: JobWithTimestamps): JobSyncItem {
   return {
     id: job.id,
-    userId: job.userId,
+    // userId: job.userId,
 
     title: job.title,
     scheduledAt: job.scheduledAt,

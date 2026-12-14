@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { JobModel } from "../models/job";
-import app from "../app";
 import request from "supertest";
+import app from "../app";
+import { JobModel } from "../models/job";
 
 async function createTestUser(name: string, email: string) {
   const response = await request(app).post("/api/auth/register").send({
@@ -47,6 +47,11 @@ describe("GET /api/jobs/sync", () => {
     expect(response.status).toBe(200);
 
     expect(response.body.data.items).toHaveLength(1);
+
+    expect(response.body.data.items[0]).not.toHaveProperty("userId");
+    expect(response.body.data.items[0]).not.toHaveProperty(
+      "notificationEvents",
+    );
 
     expect(response.body.data.nextCursor).toEqual(expect.any(String));
 

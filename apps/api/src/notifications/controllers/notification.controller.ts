@@ -1,5 +1,9 @@
 import { sendError, sendSuccess } from "../../utils/api-response";
 import {
+  serializeDeviceTokenResponse,
+  serializeNotificationResponse,
+} from "../../utils/response-serializers";
+import {
   InvalidNotificationCursorError,
   deactivateDeviceToken,
   getNotifications,
@@ -78,7 +82,10 @@ export async function listNotifications(
       limit,
     });
 
-    return sendSuccess(res, result);
+    return sendSuccess(res, {
+      ...result,
+      items: result.items.map(serializeNotificationResponse),
+    });
   } catch (error) {
     if (error instanceof InvalidNotificationCursorError) {
       return sendError(
@@ -140,7 +147,7 @@ export async function markNotificationRead(
     );
   }
 
-  return sendSuccess(res, notification);
+  return sendSuccess(res, serializeNotificationResponse(notification));
 }
 
 export async function markAllNotificationsRead(
@@ -182,7 +189,7 @@ export async function registerNotificationDevice(
 
   const device = await registerDeviceToken(userId, validation.data);
 
-  return sendSuccess(res, device);
+  return sendSuccess(res, serializeDeviceTokenResponse(device));
 }
 
 export async function deactivateNotificationDevice(

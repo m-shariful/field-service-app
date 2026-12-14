@@ -194,6 +194,10 @@ describe("POST /api/jobs", () => {
 
     expect(response.body.data.id).toMatch(/^job-\d+$/);
 
+    expect(response.body.data).not.toHaveProperty("userId");
+    expect(response.body.data).not.toHaveProperty("notificationEvents");
+    expect(response.body.data).not.toHaveProperty("passwordHash");
+
     const createdJob = await JobModel.findOne({
       title: "New AC Installation",
     }).lean();
