@@ -531,10 +531,9 @@ describe("PATCH /api/jobs/:id/status", () => {
   });
 });
 
-describe("Job ownership", () => {
+describe("Job ownership and tenant isolation", () => {
   it("does not allow one user to access another user's job", async () => {
     const owner = await createTestUser("Owner", "owner@example.com");
-
     const otherUser = await createTestUser("Other User", "other@example.com");
 
     await JobModel.create({
@@ -552,13 +551,165 @@ describe("Job ownership", () => {
       .set("Authorization", `Bearer ${otherUser.accesstoken}`);
 
     expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("JOB_NOT_FOUND");
+  });
 
-    expect(response.body).toEqual({
-      error: {
-        code: "JOB_NOT_FOUND",
-        message: "Job not found",
+  it("only returns the authenticated user's jobs", async () => {
+    const owner = await createTestUser("Owner", "list-owner@example.com");
+    const otherUser = await createTestUser(
+      "Other User",
+      "list-other@example.com",
+    );
+
+    await JobModel.create([
+      {
+        id: "job-list-owner",
+        userId: owner.user.id,
+        title: "Owner's Job",
+        scheduledAt: "2026-09-20T10:00:00+06:00",
+        location: "Rajshahi",
+        status: "scheduled",
+        priority: "high",
       },
+      {
+        id: "job-list-other",
+        userId: otherUser.user.id,
+        title: "Other User's Job",
+        scheduledAt: "2026-09-21T10:00:00+06:00",
+        location: "Dhaka",
+        status: "scheduled",
+        priority: "medium",
+      },
+    ]);
+
+    const response = await request(app)
+      .get("/api/jobs")
+      .set("Authorization", `Bearer ${owner.accesstoken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.map((job: { id: string }) => job.id)).toContain(
+      "job-list-owner",
+    );
+    expect(
+      response.body.data.map((job: { id: string }) => job.id),
+    ).not.toContain("job-list-other");
+  });
+
+  it("does not allow another user to update a job's status", async () => {
+    const owner = await createTestUser(
+      "Update Owner",
+      "update-owner@example.com",
+    );
+    const otherUser = await createTestUser(
+      "Update Other",
+      "update-other@example.com",
+    );
+
+    await JobModel.create({
+      id: "job-protected-update",
+      userId: owner.user.id,
+      title: "Protected Job",
+      scheduledAt: "2026-09-20T10:00:00+06:00",
+      location: "Rajshahi",
+      status: "scheduled",
+      priority: "high",
     });
+
+    const response = await request(app)
+      .patch("/api/jobs/job-protected-update/status")
+      .set("Authorization", `Bearer ${otherUser.accesstoken}`)
+      .send({
+        status: "in_progress",
+        baseVersion: 1,
+      });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("JOB_NOT_FOUND");
+
+    const storedJob = await JobModel.findOne({
+      id: "job-protected-update",
+    }).lean();
+
+    expect(storedJob?.status).toBe("scheduled");
+    expect(storedJob?.version).toBe(1);
+  });
+
+  it("does not allow another user to delete a job", async () => {
+    const owner = await createTestUser(
+      "Delete Owner",
+      "delete-owner@example.com",
+    );
+    const otherUser = await createTestUser(
+      "Delete Other",
+      "delete-other@example.com",
+    );
+
+    await JobModel.create({
+      id: "job-protected-delete",
+      userId: owner.user.id,
+      title: "Protected Delete Job",
+      scheduledAt: "2026-09-20T10:00:00+06:00",
+      location: "Rajshahi",
+      status: "scheduled",
+      priority: "high",
+    });
+
+    const response = await request(app)
+      .delete("/api/jobs/job-protected-delete")
+      .set("Authorization", `Bearer ${otherUser.accesstoken}`)
+      .send({ baseVersion: 1 });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("JOB_NOT_FOUND");
+
+    const storedJob = await JobModel.findOne({
+      id: "job-protected-delete",
+    }).lean();
+
+    expect(storedJob?.deletedAt).toBeFalsy();
+    expect(storedJob?.version).toBe(1);
+  });
+
+  it("only returns the authenticated user's jobs during incremental sync", async () => {
+    const owner = await createTestUser("Sync Owner", "sync-owner@example.com");
+    const otherUser = await createTestUser(
+      "Sync Other",
+      "sync-other@example.com",
+    );
+
+    await JobModel.create([
+      {
+        id: "job-sync-owner",
+        userId: owner.user.id,
+        title: "Owner Sync Job",
+        scheduledAt: "2026-09-20T10:00:00+06:00",
+        location: "Rajshahi",
+        status: "scheduled",
+        priority: "high",
+      },
+      {
+        id: "job-sync-other",
+        userId: otherUser.user.id,
+        title: "Other Sync Job",
+        scheduledAt: "2026-09-21T10:00:00+06:00",
+        location: "Dhaka",
+        status: "scheduled",
+        priority: "medium",
+      },
+    ]);
+
+    const response = await request(app)
+      .get("/api/jobs/sync")
+      .set("Authorization", `Bearer ${owner.accesstoken}`);
+
+    expect(response.status).toBe(200);
+
+    const syncedJobIds = response.body.data.items.map(
+      (job: { id: string }) => job.id,
+    );
+
+    expect(syncedJobIds).toContain("job-sync-owner");
+    expect(syncedJobIds).not.toContain("job-sync-other");
   });
 });
 
