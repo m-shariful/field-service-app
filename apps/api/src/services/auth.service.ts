@@ -167,6 +167,7 @@ async function createSessionTokens(user: AuthUser) {
 async function revokeRefreshSession(
   sessionId: string,
   reason: "LOGOUT" | "IDLE_TIMEOUT" | "ABSOLUTE_TIMEOUT",
+  cleanupAt: Date,
 ): Promise<void> {
   const result = await RefreshSessionModel.updateOne(
     {
@@ -177,6 +178,7 @@ async function revokeRefreshSession(
       $set: {
         revokedAt: new Date(),
         revokeReason: reason,
+        cleanupAt,
       },
     },
   );
@@ -185,6 +187,7 @@ async function revokeRefreshSession(
     sessionId,
     reason,
     modifiedCount: result.modifiedCount,
+    cleanupAt: cleanupAt.toISOString(),
   });
 }
 
@@ -192,6 +195,7 @@ async function revokeRefreshTokenFamily(
   userId: string,
   familyId: string,
   reason: "REUSE_DETECTED" | "USER_REMOVED",
+  cleanupAt: Date,
 ): Promise<void> {
   const result = await RefreshSessionModel.updateMany(
     {
@@ -203,6 +207,7 @@ async function revokeRefreshTokenFamily(
       $set: {
         revokedAt: new Date(),
         revokeReason: reason,
+        cleanupAt,
       },
     },
   );
@@ -212,6 +217,7 @@ async function revokeRefreshTokenFamily(
     familyId,
     reason,
     modifiedCount: result.modifiedCount,
+    cleanupAt: cleanupAt.toISOString(),
   });
 }
 
@@ -405,6 +411,7 @@ export async function refreshSession(refreshToken: string) {
         session.userId,
         session.familyId,
         "REUSE_DETECTED",
+        session.expiresAt, // cleanup at the original absolute expiry
       );
 
       console.warn("Refresh token reuse detected:", {
@@ -434,7 +441,11 @@ export async function refreshSession(refreshToken: string) {
       now: now.toISOString(),
     });
 
-    await revokeRefreshSession(session.id, "ABSOLUTE_TIMEOUT");
+    await revokeRefreshSession(
+      session.id,
+      "ABSOLUTE_TIMEOUT",
+      session.expiresAt,
+    );
 
     throw new Error("INVALID_REFRESH_TOKEN");
   }
@@ -452,7 +463,7 @@ export async function refreshSession(refreshToken: string) {
       now: now.toISOString(),
     });
 
-    await revokeRefreshSession(session.id, "IDLE_TIMEOUT");
+    await revokeRefreshSession(session.id, "IDLE_TIMEOUT", session.expiresAt);
 
     throw new Error("INVALID_REFRESH_TOKEN");
   }
@@ -473,6 +484,7 @@ export async function refreshSession(refreshToken: string) {
       session.userId,
       session.familyId,
       "USER_REMOVED",
+      session.expiresAt, // cleanup at the original absolute expiry
     );
 
     throw new Error("INVALID_REFRESH_TOKEN");
@@ -513,6 +525,7 @@ export async function refreshSession(refreshToken: string) {
         revokeReason: "ROTATED",
         replacedBySessionId: replacement.sessionId,
         lastUsedAt: now,
+        cleanupAt: session.expiresAt, // cleanup at the original absolute expiry
       },
     },
     {
@@ -540,6 +553,7 @@ export async function refreshSession(refreshToken: string) {
       session.userId,
       session.familyId,
       "REUSE_DETECTED",
+      session.expiresAt, // cleanup at the original absolute expiry
     );
 
     console.warn("Concurrent refresh/reuse detected:", {
@@ -608,7 +622,7 @@ export async function logoutUser(refreshToken: string): Promise<void> {
     familyId: session.familyId,
   });
 
-  await revokeRefreshSession(session.id, "LOGOUT");
+  await revokeRefreshSession(session.id, "LOGOUT", session.expiresAt);
 
   authDebug("LOGOUT_SUCCESS", {
     sessionId: session.id,

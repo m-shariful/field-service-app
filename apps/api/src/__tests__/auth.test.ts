@@ -222,6 +222,21 @@ describe("POST /api/auth/refresh", () => {
       .set("Authorization", `Bearer ${response.body.data.accessToken}`);
 
     expect(meResponse.status).toBe(200);
+
+    const userId = registerResponse.body.data.user.id;
+
+    const sessions = await RefreshSessionModel.find({ userId });
+
+    expect(sessions).toHaveLength(2);
+
+    const rotatedSession = sessions.find(
+      (session) => session.revokeReason === "ROTATED",
+    );
+
+    expect(rotatedSession).toBeDefined();
+    expect(rotatedSession?.cleanupAt?.getTime()).toBe(
+      rotatedSession?.expiresAt.getTime(),
+    );
   });
 
   it("rejects an invalid refresh token", async () => {
@@ -281,6 +296,12 @@ describe("POST /api/auth/refresh", () => {
     expect(sessions.length).toBe(2);
 
     expect(sessions.every((session) => !!session.revokedAt)).toBe(true);
+    expect(
+      sessions.every(
+        (session) =>
+          session.cleanupAt?.getTime() === session.expiresAt.getTime(),
+      ),
+    ).toBe(true);
   });
 
   it("rejects an idle-expired refresh session", async () => {
@@ -310,6 +331,11 @@ describe("POST /api/auth/refresh", () => {
     });
 
     expect(response.status).toBe(401);
+
+    const session = await RefreshSessionModel.findOne({ userId });
+
+    expect(session?.revokeReason).toBe("IDLE_TIMEOUT");
+    expect(session?.cleanupAt?.getTime()).toBe(session?.expiresAt.getTime());
 
     expect(response.body.error.code).toBe("INVALID_REFRESH_TOKEN");
   });
@@ -342,6 +368,11 @@ describe("POST /api/auth/refresh", () => {
 
     expect(response.status).toBe(401);
 
+    const session = await RefreshSessionModel.findOne({ userId });
+
+    expect(session?.revokeReason).toBe("ABSOLUTE_TIMEOUT");
+    expect(session?.cleanupAt?.getTime()).toBe(session?.expiresAt.getTime());
+
     expect(response.body.error.code).toBe("INVALID_REFRESH_TOKEN");
   });
 });
@@ -356,6 +387,7 @@ describe("POST /api/auth/logout", () => {
         password: "password123",
       });
 
+    const userId = registerResponse.body.data.user.id;
     const refreshToken = registerResponse.body.data.refreshToken;
 
     const logoutResponse = await request(app).post("/api/auth/logout").send({
@@ -363,6 +395,11 @@ describe("POST /api/auth/logout", () => {
     });
 
     expect(logoutResponse.status).toBe(200);
+
+    const session = await RefreshSessionModel.findOne({ userId });
+
+    expect(session?.revokeReason).toBe("LOGOUT");
+    expect(session?.cleanupAt?.getTime()).toBe(session?.expiresAt.getTime());
 
     const refreshResponse = await request(app).post("/api/auth/refresh").send({
       refreshToken,
