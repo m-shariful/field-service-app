@@ -158,10 +158,28 @@ const notificationDeadLetterSchema = new Schema<NotificationDeadLetter>(
   },
 );
 
-notificationDeadLetterSchema.index({
-  status: 1,
-  failedAt: -1,
-});
+// Supports unfiltered dead-letter listing and cursor-compatible sorting.
+notificationDeadLetterSchema.index(
+  {
+    failedAt: -1,
+    _id: -1,
+  },
+  {
+    name: "dead_letter_failed_at_cursor",
+  },
+);
+
+// Supports status-filtered listing with stable pagination.
+notificationDeadLetterSchema.index(
+  {
+    status: 1,
+    failedAt: -1,
+    _id: -1,
+  },
+  {
+    name: "dead_letter_status_failed_at_cursor",
+  },
+);
 
 export const NotificationDeadLetterModel = model<NotificationDeadLetter>(
   "NotificationDeadLetter",

@@ -75,7 +75,6 @@ const jobSchema = new Schema<Job>(
     userId: {
       type: String,
       required: true,
-      // index: true,
     },
     title: {
       type: String,

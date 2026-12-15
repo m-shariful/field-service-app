@@ -82,4 +82,25 @@ describe("NotificationDeadLetterModel", () => {
     expect(record.replayCount).toBe(1);
     expect(record.replayedJobId).toBe("job-replay-1");
   });
+
+  it("defines indexes for filtered and unfiltered dead-letter pagination", () => {
+    const indexes = NotificationDeadLetterModel.schema.indexes();
+
+    expect(indexes).toEqual(
+      expect.arrayContaining([
+        [
+          { failedAt: -1, _id: -1 },
+          expect.objectContaining({
+            name: "dead_letter_failed_at_cursor",
+          }),
+        ],
+        [
+          { status: 1, failedAt: -1, _id: -1 },
+          expect.objectContaining({
+            name: "dead_letter_status_failed_at_cursor",
+          }),
+        ],
+      ]),
+    );
+  });
 });

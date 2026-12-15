@@ -37,7 +37,6 @@ const deviceTokenSchema = new Schema<DeviceToken>(
     userId: {
       type: String,
       required: true,
-      // index: true,
     },
 
     token: {
@@ -68,7 +67,6 @@ const deviceTokenSchema = new Schema<DeviceToken>(
     enabled: {
       type: Boolean,
       default: true,
-      // index: true,
     },
 
     lastSeenAt: {

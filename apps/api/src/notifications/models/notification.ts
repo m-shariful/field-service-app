@@ -78,7 +78,6 @@ const notificationSchema = new Schema<Notification>(
     userId: {
       type: String,
       required: true,
-      // index: true,
     },
 
     type: {
